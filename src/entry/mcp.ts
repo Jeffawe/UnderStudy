@@ -512,8 +512,8 @@ server.registerTool('understudy_session', {
     case 'step': return sessionStep(need(a.session, 'session'), need(a.step, 'step'));
     case 'look': return sessionLook(need(a.session, 'session'), a.within);
     case 'save': {
-      const { recording: rec, out } = await saveSession(need(a.session, 'session'), defined({ name: need(a.name, 'name'), keep: a.keep, intent: a.intent, slug: a.slug, variant: a.variant }));
-      return savedReport(rec.appSlug, rec, out, { madeBy: 'agent' });
+      const { recording: rec, out, suggestions } = await saveSession(need(a.session, 'session'), defined({ name: need(a.name, 'name'), keep: a.keep, intent: a.intent, slug: a.slug, variant: a.variant }));
+      return { ...savedReport(rec.appSlug, rec, out, { madeBy: 'agent' }), ...(suggestions ? { suggestions } : {}) };
     }
     case 'close': return closeSession(need(a.session, 'session'));
   }

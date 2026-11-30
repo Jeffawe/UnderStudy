@@ -11,6 +11,7 @@
  * Steps live inside their flow, because you never want one without the other.
  */
 
+import type { Control } from '../core/outline.js';
 import type { ObjectId } from 'mongodb';
 import type { RawEvent } from '../core/recording.js';
 
@@ -159,6 +160,9 @@ export interface Page {
   urlPattern: string;
   /** Known ways out of this page. */
   links: { to: string; via: { role: string; name: string } }[];
+  /** Its controls when last seen — roles, names, states, options; never field values. */
+  outline?: Control[];
+  outlineAt?: Date;
   firstSeen: Date;
   lastSeen: Date;
 }

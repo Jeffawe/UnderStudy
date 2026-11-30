@@ -31,7 +31,8 @@ import { openLease, type BrowserLease } from '../core/browser.js';
 import { Stepper, describeLocator, type StepOutcome } from '../core/replay.js';
 import { buildRecording, rebase, redactValue, valueRefsOf, type RawEvent, type RawRecording, type RecordedAction } from '../core/recording.js';
 import { outlineOf, diffOutline, describeControl, type Control, type OutlineDiff } from '../core/outline.js';
-import { collections } from '../store/db.js';
+import { changesSince, pageOf, rememberOutline } from '../memory/pages.js';
+import { ensureSchema } from '../store/db.js';
 import { valuesFromEnv, valueEnvNames, reloadEnvFiles } from '../store/settings.js';
 import { timeoutFor } from '../store/app-settings.js';
 import { lessonsFor, destructiveControls } from '../memory/notes.js';
@@ -62,6 +63,8 @@ interface Tried {
   error?: string;
   /** From the flow it started along, rather than tried by the agent. */
   fromFlow?: true;
+  /** Controls it revealed on the same page — a follow-up question, a hidden field. */
+  revealed?: string[];
 }
 
 interface Session {
@@ -155,6 +158,9 @@ export interface StartOptions {
 export async function startSession(opts: StartOptions) {
   if (!opts.url === !opts.flow) throw new Error('start needs a url, or a flow to start along — one of them');
   if (sessions.size >= MAX_SESSIONS) throw new Error(`${MAX_SESSIONS} sessions are open already — close one first`);
+  // A session writes to the page map from its first step: make sure the
+  // collections and their indexes exist first, rather than created on write.
+  await ensureSchema();
   const app = opts.app;
   const variant = checkVariant(opts.variant);
   if (opts.baseUrl !== undefined && !/^https?:\/\/[^/]/.test(opts.baseUrl)) throw new Error(`baseUrl must be an http(s) address, not "${opts.baseUrl}"`);
@@ -201,23 +207,28 @@ export async function startSession(opts: StartOptions) {
   try {
     // Along the flow: its steps run first, and are kept like any other.
     if (opts.url) fromFlow = [{ seq: 0, ts: 0, action: 'goto', value: opts.url, url: opts.url, resolution: 'synthesized' }];
+    let sinceLastSeen: Awaited<ReturnType<typeof changesSince>>;
     for (const e of fromFlow) {
       const n = s.tried.length;
       const event = { ...e, seq: n, ts: n };
       // Its own login values, read the same way replay reads them.
       Object.assign(s.values, valuesFor(s, valueRefsOf([event])));
       const o = await stepper.run(event);
+      if (o.sig && o.outline) {
+        sinceLastSeen = await changesSince(app, o.sig, o.outline);
+        await rememberOutline(app, o.sig, o.outline);
+      }
       const { seq: _s, ts: _t, ...step } = event;
       s.tried.push({ n, step: { ...step, url: o.at ?? step.url, ...(o.sig ? { expectedSig: o.sig } : {}) }, ok: o.ok, ...(o.error ? { error: o.error } : {}), ...(opts.flow ? { fromFlow: true as const } : {}) });
       if (!o.ok) {
         return {
           session: s.id, ran: n, stoppedAt: { n, ...result(o), step: describeLocator(event) },
           ...(opts.flow ? { how: 'The flow fails here: this is the step to repair. Look, try other steps, then save.' } : {}),
-          page: await pageNow(s),
+          page: await pageNow(s), ...(sinceLastSeen ? { sinceLastSeen } : {}),
         };
       }
     }
-    return { session: s.id, ran: s.tried.length, page: await pageNow(s) };
+    return { session: s.id, ran: s.tried.length, page: await pageNow(s), ...(sinceLastSeen ? { sinceLastSeen } : {}) };
   } catch (e) {
     await closeSession(s.id);
     throw e;
@@ -280,12 +291,19 @@ export async function step(id: string, raw: Record<string, unknown>) {
   const startedAt = Date.now();
   const o = await s.stepper.run(event);
   const ms = Date.now() - startedAt;
-  const after = await outlineOf(page);
+  const after = o.outline ?? await outlineOf(page);
   s.outline = after;
-  s.tried.push({ n, step: { ...given, url: o.at ?? event.url, resolution: 'script-literal', ...(o.sig ? { expectedSig: o.sig } : {}) }, ok: o.ok, ...(o.error ? { error: o.error } : {}) });
+  // A new page: say how it differs from the last time it looked otherwise, then keep it.
+  const sinceLastSeen = o.sig && o.sig !== sigBefore ? await changesSince(s.app, o.sig, after) : undefined;
+  if (o.sig) await rememberOutline(s.app, o.sig, after);
+  const diff: OutlineDiff = diffOutline(before, after);
+  const samePage = !(o.sig && o.sig !== sigBefore) || pageOf(o.sig) === pageOf(sigBefore ?? '');
+  s.tried.push({
+    n, step: { ...given, url: o.at ?? event.url, resolution: 'script-literal', ...(o.sig ? { expectedSig: o.sig } : {}) }, ok: o.ok,
+    ...(o.error ? { error: o.error } : {}), ...(o.ok && samePage && diff.appeared.length ? { revealed: diff.appeared } : {}),
+  });
 
   const during = s.stepper.signals.slice(signalsBefore);
-  const diff: OutlineDiff = diffOutline(before, after);
   return {
     n, ...result(o), ms,
     url: page.url(),
@@ -293,6 +311,7 @@ export async function step(id: string, raw: Record<string, unknown>) {
     ...(diff.appeared.length ? { appeared: diff.appeared } : {}),
     ...(diff.gone.length ? { gone: diff.gone } : {}),
     ...(diff.changed.length ? { changed: diff.changed } : {}),
+    ...(sinceLastSeen ? { sinceLastSeen } : {}),
     ...(during.some((x) => x.kind === 'http')
       ? { responses: during.filter((x) => x.kind === 'http').slice(0, 15).map((x) => `${x.text} ${shortUrl(x.url)}`) }
       : {}),
@@ -327,7 +346,7 @@ export interface SaveFromSession {
  * Keep the session's steps as a flow — proven by replaying them in a fresh
  * browser first, exactly as `understudy_save` proves a recording.
  */
-export async function saveSession(id: string, opts: SaveFromSession): Promise<{ recording: RawRecording; out: SaveOutcome }> {
+export async function saveSession(id: string, opts: SaveFromSession): Promise<{ recording: RawRecording; out: SaveOutcome; suggestions?: Suggestions }> {
   const s = get(id);
   const picked = opts.keep
     ? opts.keep.map((n) => {
@@ -355,7 +374,82 @@ export async function saveSession(id: string, opts: SaveFromSession): Promise<{ 
     title: opts.name, madeBy: 'agent', values: valuesFor(s, refs), ...(variant ? { variant } : {}),
     ...(opts.intent ? { intent: opts.intent } : {}), ...(opts.slug ? { slug: opts.slug } : {}),
   });
-  return { recording, out };
+  if (!out.saved) return { recording, out };
+  const suggestions = suggest(s.tried, picked, first.action !== 'goto' ? 1 : 0, out.proven?.result.steps ?? [], (await timeoutFor(s.app)) ?? 10_000);
+  return { recording, out, ...(suggestions ? { suggestions } : {}) };
+}
+
+/** What a session noticed, for the agent to put to the user. Nothing here is written by itself. */
+export interface Suggestions {
+  /** Checks to add before a step that needed the page to be ready: `understudy_save { flow, add }`. */
+  waits?: { before: number; step: Record<string, unknown>; why: string }[];
+  /** Facts worth remembering: `understudy_remember`. */
+  facts?: { text: string; why: string }[];
+  /** Controls that stayed disabled: maybe an app state the flow needs (`requires`, when distilling). */
+  states?: { control: string; why: string }[];
+  how: string;
+}
+
+const keyOf = (s: Step) => [s.action, s.role ?? '', s.name ?? '', s.testId ?? '', s.css ?? ''].join('\u0000');
+const NOT_READY = /not enabled|not visible|not stable|timeout|matched no elements/i;
+
+/**
+ * Pure: what the session's own record says the saved flow may need. Exported
+ * for tests.
+ *
+ *   a step that failed at first and worked when tried again  → the page wasn't ready: a wait before it
+ *   a step that took over half the time a step may wait, in
+ *   the fresh-browser replay                                 → a wait before it, with room to spare
+ *   a kept step that revealed controls on the same page      → a fact: "picking Yes shows Which bundle?"
+ *   a step that failed "not enabled", never done after        → a control that stayed disabled: an app state?
+ */
+export function suggest(
+  tried: Tried[], kept: Tried[], offset: number,
+  proof: Pick<StepOutcome, 'seq' | 'durationMs'>[], timeoutMs: number,
+): Suggestions | undefined {
+  const waits: NonNullable<Suggestions['waits']> = [];
+  const at = (t: Tried) => kept.indexOf(t) + offset;
+  const check = (t: Tried, assert: string, ms: number, why: string) => {
+    if (!t.step.role || !t.step.name || waits.some((w) => w.before === at(t))) return;
+    waits.push({ before: at(t), step: { action: 'assert', role: t.step.role, name: t.step.name, hints: { assert, timeoutMs: Math.min(600_000, ms) } }, why });
+  };
+  for (const t of kept) {
+    if (t.fromFlow || !['click', 'fill', 'select', 'check', 'uncheck', 'press'].includes(t.step.action)) continue;
+    const earlier = tried.find((f) => f.n < t.n && !f.ok && keyOf(f.step) === keyOf(t.step) && NOT_READY.test(f.error ?? ''));
+    if (earlier) {
+      check(t, /not enabled/i.test(earlier.error!) ? 'enabled' : 'visible', Math.max(timeoutMs * 2, 15_000),
+        `step ${at(t)} failed at first in the session (${earlier.error!.slice(0, 120)}) and worked when tried again — the page wasn't ready yet`);
+      continue;
+    }
+    const took = proof.find((p) => p.seq === at(t))?.durationMs ?? 0;
+    if (took > timeoutMs / 2) {
+      check(t, 'enabled', Math.ceil((took * 2) / 1000) * 1000,
+        `step ${at(t)} took ${(took / 1000).toFixed(1)} s of the ${timeoutMs / 1000} s a step may wait, replayed in a fresh browser`);
+    }
+  }
+
+  const facts = kept
+    .filter((t) => t.revealed?.length)
+    .slice(0, 5)
+    .map((t) => ({
+      text: `On ${pageOf(t.step.expectedSig ?? '') || t.step.url}, ${t.step.action} ${t.step.role ?? ''} "${t.step.name ?? t.step.value ?? ''}" shows: ${t.revealed!.slice(0, 3).join('; ')}`.replace(/\s+/g, ' '),
+      why: `seen in the session at step ${t.n}`,
+    }));
+
+  const done = new Set(kept.map((t) => keyOf(t.step)));
+  const states = tried
+    .filter((t) => !t.ok && /not enabled/i.test(t.error ?? '') && !done.has(keyOf(t.step)) && t.step.name)
+    .filter((t, i, all) => all.findIndex((x) => keyOf(x.step) === keyOf(t.step)) === i)
+    .map((t) => ({
+      control: `${t.step.role ?? ''} "${t.step.name}"`.trim(),
+      why: `it stayed disabled when tried at step ${t.n} — if the account has to be in some state first (e.g. "has-no-active-bundle"), that's a requires state for this flow`,
+    }));
+
+  if (!waits.length && !facts.length && !states.length) return undefined;
+  return {
+    ...(waits.length ? { waits } : {}), ...(facts.length ? { facts } : {}), ...(states.length ? { states } : {}),
+    how: 'Put these to the user. Add approved waits with understudy_save { flow, add }, facts with understudy_remember; a state goes in requires when the flow is distilled. Nothing here was written.',
+  };
 }
 
 export async function closeSession(id: string): Promise<{ closed: boolean }> {

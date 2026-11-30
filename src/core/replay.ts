@@ -22,6 +22,7 @@
  * first half of the thing that runs tests.
  */
 
+import { parseOutline, OUTLINE_MAX, type Control } from './outline.js';
 import { type Frame, type Locator, type Page, type Response } from 'playwright';
 import { openLease, type BrowserLease } from './browser.js';
 import { computeSig, urlPattern, waitForAriaStable } from './sig.js';
@@ -36,6 +37,8 @@ export interface StepOutcome {
   ok: boolean;
   /** Why it failed, in one line. */
   error?: string;
+  /** The page's controls after the step (no field values) — kept on the page map, compared next time. */
+  outline?: Control[];
   /** Page fingerprint AFTER the step. Concatenated into sigSequence. */
   sig?: string;
   durationMs: number;
@@ -696,6 +699,20 @@ async function checkAssert(page: Page, event: RawEvent, values: Record<string, s
     case 'checked':
     case 'unchecked':
       return until(() => target.isChecked({ timeout: 1000 }), (v) => v === (kind === 'checked'), `expected ${desc} to be ${kind}`);
+    // PAGE-READY CHECKS. The control is there but not usable yet — a sign-in
+    // button that stays disabled until the app has loaded. Polled like the rest,
+    // so the step waits exactly as long as the page needs, not a fixed sleep.
+    case 'enabled':
+    case 'disabled':
+      return until(() => target.isEnabled({ timeout: 1000 }), (v) => v === (kind === 'enabled'), `expected ${desc} to be ${kind}`,
+        async () => ((await target.isEnabled({ timeout: 1000 })) ? 'enabled' : 'disabled'));
+    case 'editable':
+      return until(() => target.isEditable({ timeout: 1000 }), (v) => v === true, `expected ${desc} to be editable`, async () => 'not editable');
+    case 'focused':
+      return until(
+        () => target.evaluate((el: { ownerDocument: { activeElement: unknown } }) => el.ownerDocument.activeElement === el, undefined, { timeout: 1000 }),
+        (v) => v === true, `expected ${desc} to be focused`, async () => 'not focused',
+      );
     default:
       throw new Error(`replay does not implement assert '${kind}'`);
   }
@@ -861,7 +878,11 @@ export class Stepper {
   /** Run one step: lessons first, then the step, retried while it is safe to. */
   async run(event: RawEvent, ctx: StepContext = {}): Promise<StepOutcome> {
     const { page, responses, sigSequence, escalations, visualChecks } = this;
-    const { values = {}, timeoutMs = 10_000, visualCheck, onDecision, lessonsFor, onHuman } = this.opts;
+    const { values = {}, visualCheck, onDecision, lessonsFor, onHuman } = this.opts;
+    // A step may say it needs longer than the rest (`hints.timeoutMs`): the
+    // login that takes 15 s to become usable, without slowing every other step.
+    const own = event.hints?.timeoutMs;
+    const timeoutMs = typeof own === 'number' && own > 0 ? own : this.opts.timeoutMs ?? 10_000;
     this.currentStep = event.seq;
     /** Set the instant an action goes out, so a retry cannot double-submit. */
     let dispatched = false;
@@ -1287,9 +1308,11 @@ export class Stepper {
         // ("starts at /overview, execution is at /auth/otp") and binds its
         // neighbour instead.
         await waitForUrlSettled(page, { mayNavigate: NAVIGATING_ACTIONS.has(event.action) });
-        await waitForAriaStable(page, 1500);
-        const sig = await computeSig(page);
+        // The settled tree is read once, for the fingerprint and the outline both.
+        const tree = await waitForAriaStable(page, 1500);
+        const sig = await computeSig(page, tree || undefined);
         outcome.sig = sig.sig;
+        if (tree) outcome.outline = parseOutline(tree).slice(0, OUTLINE_MAX);
         this.lastPattern = sig.urlPattern;
 
         // PRELUDE SIGS ARE NOT PART OF THE FLOW'S PATH. `sigSequence[0]` becomes

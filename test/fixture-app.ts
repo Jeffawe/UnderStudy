@@ -21,6 +21,10 @@
  * And /intake, a form whose follow-up question only appears after an answer:
  * "Yes" to "Do you have an active bundle?" shows "Which bundle?", and either
  * answer enables "Continue" — what an agent exploring has to discover.
+ * `intakeV2` renames "Yes" to "Yes, I have one", the way a deploy changes a form.
+ *
+ * And /slow, a sign-in whose button stays disabled for 4 s while the app
+ * "loads" — what made scripts sleep before typing worked.
  */
 
 import { createServer } from 'node:http';
@@ -28,7 +32,7 @@ import type { AddressInfo } from 'node:net';
 
 export interface FixtureApp {
   url: string;
-  set(opts: { promo?: boolean; broken?: boolean; approved?: boolean; commission?: number }): void;
+  set(opts: { promo?: boolean; broken?: boolean; approved?: boolean; commission?: number; intakeV2?: boolean }): void;
   /** How many times each commit was really submitted. */
   committed(): { confirmed: number; paid: number };
   close(): Promise<void>;
@@ -42,6 +46,7 @@ export async function startFixtureApp(): Promise<FixtureApp> {
   let broken = false;
   let approved = false;
   let commission = 12;
+  let intakeV2 = false;
   let confirmed = 0;
   let paid = 0;
 
@@ -90,10 +95,16 @@ export async function startFixtureApp(): Promise<FixtureApp> {
           <button id="go" type="submit" disabled>Confirm &amp; Submit</button>
         </form>`));
     }
+    if (path === '/slow') {
+      return html(page('Shop — slow', `<h1>Sign in</h1>
+        <label>Code <input id="code" autofocus></label>
+        <button id="go" disabled>Sign in</button>
+        <script>setTimeout(() => { document.getElementById('go').disabled = false; }, 4000);</script>`));
+    }
     if (path === '/intake') {
       return html(page('Shop — intake', `<h1>Intake</h1>
         <div role="radiogroup" aria-label="Do you have an active bundle?">
-          <label><input type="radio" name="b" id="yes" onchange="answered()"> Yes</label>
+          <label><input type="radio" name="b" id="yes" onchange="answered()"> ${intakeV2 ? 'Yes, I have one' : 'Yes'}</label>
           <label><input type="radio" name="b" id="no" onchange="answered()"> No</label>
         </div>
         <div id="more" hidden><label>Which bundle? <select><option>Starter</option><option>Family</option></select></label></div>
@@ -136,6 +147,7 @@ export async function startFixtureApp(): Promise<FixtureApp> {
       if (o.broken !== undefined) broken = o.broken;
       if (o.approved !== undefined) approved = o.approved;
       if (o.commission !== undefined) commission = o.commission;
+      if (o.intakeV2 !== undefined) intakeV2 = o.intakeV2;
     },
     committed: () => ({ confirmed, paid }),
     close: () => new Promise((r) => server.close(() => r())),

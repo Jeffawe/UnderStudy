@@ -56,8 +56,10 @@ Then, mid-run, with the browser open:
   if every step passes — or pass `verify: false` (with a `note`) when you know
   why the replay can't pass; it's kept as unproven until a run passes. Save what the user would want tested again; a one-off
   is enough as facts and lessons. Saving needs no permission.
-- **A flow is stale?** Start a session along it (`flow`); it stops at the
-  step that fails. Fix that part, then save under the same name.
+- **A flow is stale?** Recall says so (`why`, `pagesChanged`). Start a
+  session along it (`flow`); it stops at the step that fails. Fix that part,
+  then save under the same name. A session's save may come with
+  `suggestions`: put them to the user like any learned item.
 - **Testing a branch?** Pass `variant` (the branch name) to recall, run,
   session and save, and `baseUrl` for its preview deploy. A variant gets its
   own copy of each flow it changes, and never touches the main flow. When the

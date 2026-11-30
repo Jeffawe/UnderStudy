@@ -63,16 +63,22 @@ const matcher = (s: Step, flag: 'valueRegex' | 'urlRegex', flags: 'valueFlags' |
 function assertion(s: Step, loc: string, value: string, pw: boolean, warn: (w: string) => void): string {
   const kind = String(s.hints?.assert ?? 'visible');
   const expected = s.valueRef ? value : matcher(s, 'valueRegex', 'valueFlags');
+  // A step that may wait longer than the default says so in the test too.
+  const opt = typeof s.hints?.timeoutMs === 'number' ? `{ timeout: ${s.hints.timeoutMs} }` : '';
   if (pw) {
     switch (kind) {
       case 'title': return `await expect(page).toHaveTitle(${expected});`;
-      case 'visible': return `await expect(${loc}).toBeVisible();`;
-      case 'hidden': return `await expect(${loc}).toBeHidden();`;
+      case 'visible': return `await expect(${loc}).toBeVisible(${opt});`;
+      case 'hidden': return `await expect(${loc}).toBeHidden(${opt});`;
       case 'text': return `await expect(${loc}).toHaveText(${expected});`;
       case 'contains': return `await expect(${loc}).toContainText(${expected});`;
       case 'value': return `await expect(${loc}).toHaveValue(${expected});`;
-      case 'checked': return `await expect(${loc}).toBeChecked();`;
-      case 'unchecked': return `await expect(${loc}).not.toBeChecked();`;
+      case 'checked': return `await expect(${loc}).toBeChecked(${opt});`;
+      case 'unchecked': return `await expect(${loc}).not.toBeChecked(${opt});`;
+      case 'enabled': return `await expect(${loc}).toBeEnabled(${opt});`;
+      case 'disabled': return `await expect(${loc}).toBeDisabled(${opt});`;
+      case 'editable': return `await expect(${loc}).toBeEditable(${opt});`;
+      case 'focused': return `await expect(${loc}).toBeFocused(${opt});`;
     }
   } else {
     if (s.hints?.valueRegex) warn(`"${describe(s)}" checks a regex, which this Cypress output emits as a substring`);
@@ -86,6 +92,10 @@ function assertion(s: Step, loc: string, value: string, pw: boolean, warn: (w: s
       case 'value': return `${loc}.should('have.value', ${v});`;
       case 'checked': return `${loc}.should('be.checked');`;
       case 'unchecked': return `${loc}.should('not.be.checked');`;
+      case 'enabled': return `${loc}.should('be.enabled');`;
+      case 'disabled': return `${loc}.should('be.disabled');`;
+      case 'editable': return `${loc}.should('not.be.disabled').and('not.have.attr', 'readonly');`;
+      case 'focused': return `${loc}.should('have.focus');`;
     }
   }
   warn(`"${describe(s)}" is an assertion of a kind this output doesn't know (${kind}); skipped`);

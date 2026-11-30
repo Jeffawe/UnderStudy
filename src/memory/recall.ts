@@ -18,6 +18,7 @@
 import type { Cutoffs, Flow, Note, Step } from '../store/types.js';
 import { collections, vectorSearch } from '../store/db.js';
 import { checkVariant, pickVariant, resolveFlow, runsOf, variantDiff } from '../flows/variants.js';
+import { flowPagesChanged, type PageChange } from './pages.js';
 import { embed, embedderConfig, VOYAGE_DEFAULT, type EmbedderConfig } from '../store/embed.js';
 import { valuesFromEnv, valueEnvNames } from '../store/settings.js';
 import { describeResponse, forced, humanUntil, literalValue, responseCheckOf, valueRefsOf } from '../core/recording.js';
@@ -125,6 +126,7 @@ export function stepLine(s: BriefStep): string {
     s.nth !== undefined && `(#${s.nth})`,
     s.exact && '(exact)',
     h.force === true && '(forced)',
+    typeof h.timeoutMs === 'number' && `(waits up to ${h.timeoutMs / 1000}s)`,
   ];
 
   const response = s.action === 'wait_response' ? responseCheckOf(s.value, h) : undefined;
@@ -176,6 +178,8 @@ export interface Recall {
   cutoffs?: Cutoffs & { source: CutoffSource };
   /** When the best flow is a variant's copy: how its steps differ from the main flow's. */
   differsFromMain?: string[];
+  /** The best flow's pages, seen looking different since it last passed. */
+  pagesChanged?: PageChange[];
 }
 
 /**
@@ -368,8 +372,17 @@ async function plan(app: string, slug: string, variant?: string): Promise<Pick<R
  */
 export async function recall(app: string, goal: string, opts: { limit?: number; withSteps?: boolean; variant?: string } = {}): Promise<Recall> {
   const r = await recallFlows(app, goal, opts);
-  if (!r.best?.variant) return r;
-  return { ...r, differsFromMain: await variantDiff(app, r.best.slug, r.best.variant) };
+  if (!r.best) return r;
+  const flow = await resolveFlow(app, r.best.slug, r.best.variant);
+  const changed = flow ? await flowPagesChanged(app, flow, r.best.lastPassed) : [];
+  return {
+    ...r,
+    ...(r.best.variant ? { differsFromMain: await variantDiff(app, r.best.slug, r.best.variant) } : {}),
+    ...(changed.length ? {
+      pagesChanged: changed,
+      why: `${r.why} — and since it last passed, ${changed.map((c) => c.page).join(', ')} ${changed.length === 1 ? 'has' : 'have'} been seen looking different (see pagesChanged)`,
+    } : {}),
+  };
 }
 
 async function recallFlows(app: string, goal: string, opts: { limit?: number; withSteps?: boolean; variant?: string }): Promise<Recall> {

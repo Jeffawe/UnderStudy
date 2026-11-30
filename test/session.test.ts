@@ -12,8 +12,9 @@ process.env.EMBED_MODEL = '';
 process.env.EMBED_KEY = '';
 
 const { connect, close, collections } = await import('../src/store/db.js');
-const { startSession, step, look, saveSession, closeSession, closeAllSessions } = await import('../src/flows/session.js');
+const { startSession, step, look, saveSession, closeSession, closeAllSessions, suggest } = await import('../src/flows/session.js');
 const { parseOutline, diffOutline } = await import('../src/core/outline.js');
+const { recall } = await import('../src/memory/recall.js');
 import { startFixtureApp, type FixtureApp } from './fixture-app.js';
 
 let shop: FixtureApp;
@@ -92,7 +93,8 @@ test('explore, then keep what worked: a follow-up question shows up as a change,
     assert.match(String(book.refused), /commit-shaped control "Book"/);
 
     // Keep up to the bundle choice: the failed click and the booking page are left out.
-    const { out } = await saveSession(id, { name: 'Answer the intake', keep: [0, 1, 2, 3, 5, 6, 7] });
+    const { out, suggestions } = await saveSession(id, { name: 'Answer the intake', keep: [0, 1, 2, 3, 5, 6, 7] });
+    assert.ok(suggestions?.facts?.some((f) => /check radio "Yes" shows: combobox "Which bundle\?"/.test(f.text)), JSON.stringify(suggestions));
     assert.equal(out.saved, true, JSON.stringify(out.saved ? {} : out.proven.result.steps.filter((s) => !s.ok)));
     if (!out.saved) return;
     assert.equal(out.verified, true, 'proven by a replay in a fresh browser');
@@ -154,4 +156,48 @@ test('a session started with a variant saves to that variant, and the main flow 
   const mainAfter = await flows.findOne({ app: 'shop', slug: 'answer-the-intake', variant: { $exists: false } });
   assert.deepEqual(mainAfter!.steps, mainBefore!.steps, 'the main flow is untouched');
   assert.equal((await flows.findOne({ app: 'shop', slug: 'answer-the-intake', variant: 'pr-7' }))!.steps[5]!.name, 'No');
+});
+
+test('a page that changed since it was last seen: a session says how, and recall warns about the flow that uses it', { timeout: 120_000 }, async () => {
+  assert.equal((await recall('shop', 'answer-the-intake')).pagesChanged, undefined, 'nothing has changed yet');
+  shop.set({ intakeV2: true });
+  try {
+    const s = await startSession({ app: 'shop', url: `${shop.url}intake` });
+    try {
+      assert.ok(s.sinceLastSeen, 'the session says the page looks different from last time');
+      assert.ok(s.sinceLastSeen!.appeared.some((c) => c.includes('Yes, I have one')), JSON.stringify(s.sinceLastSeen));
+      assert.ok(s.sinceLastSeen!.gone.some((c) => c.startsWith('radio "Yes" ')), JSON.stringify(s.sinceLastSeen));
+    } finally {
+      await closeSession(s.session);
+    }
+    const r = await recall('shop', 'answer-the-intake');
+    assert.equal(r.pagesChanged?.[0]?.page, '/intake', JSON.stringify(r.pagesChanged));
+    assert.match(r.why, /\/intake has been seen looking different/);
+  } finally {
+    shop.set({ intakeV2: false });
+  }
+});
+
+test('suggestions at save: a step that worked on the second try gets a wait, a reveal becomes a fact, a control that stayed disabled may be a state', () => {
+  const st = (action: string, name: string, extra: Record<string, unknown> = {}) => ({ action, role: 'button', name, url: 'http://app.test/intake', resolution: 'script-literal', ...extra }) as never;
+  const tried = [
+    { n: 0, step: st('goto', '', { role: undefined, name: undefined, value: 'http://app.test/' }), ok: true },
+    { n: 1, step: st('click', 'Sign in'), ok: false, error: "locator.click: element is not enabled" },
+    { n: 2, step: st('click', 'Sign in'), ok: true },
+    { n: 3, step: st('check', 'Yes', { role: 'radio', expectedSig: '/intake#abcd1234' }), ok: true, revealed: ['combobox "Which bundle?" options: "Starter", "Family"'] },
+    { n: 4, step: st('click', 'Buy bundle'), ok: false, error: 'locator.click: element is not enabled' },
+    { n: 5, step: st('click', 'Next'), ok: true },
+  ];
+  const kept = [tried[0]!, tried[2]!, tried[3]!, tried[5]!];
+  const out = suggest(tried as never, kept as never, 0, [{ seq: 3, durationMs: 7200 }], 10_000)!;
+  assert.deepEqual(out.waits, [
+    { before: 1, step: { action: 'assert', role: 'button', name: 'Sign in', hints: { assert: 'enabled', timeoutMs: 20000 } }, why: out.waits![0]!.why },
+    { before: 3, step: { action: 'assert', role: 'button', name: 'Next', hints: { assert: 'enabled', timeoutMs: 15000 } }, why: out.waits![1]!.why },
+  ]);
+  assert.match(out.waits![0]!.why, /failed at first .* worked when tried again/);
+  assert.match(out.waits![1]!.why, /took 7\.2 s of the 10 s/);
+  assert.deepEqual(out.facts?.map((f) => f.text), ['On /intake, check radio "Yes" shows: combobox "Which bundle?" options: "Starter", "Family"']);
+  assert.deepEqual(out.states?.map((x) => x.control), ['button "Buy bundle"']);
+  assert.match(out.how, /Nothing here was written/);
+  assert.equal(suggest([tried[0]!] as never, [tried[0]!] as never, 0, [], 10_000), undefined, 'nothing to say: no suggestions at all');
 });

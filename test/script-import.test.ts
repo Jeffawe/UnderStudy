@@ -375,3 +375,43 @@ test('after a full pass, the last page is offered as checks of how it ended — 
   const checked = { ...recording, events: [...recording.events, ...result.endChecks!.map((c, i) => ({ ...c, seq: 2 + i, ts: 2 + i, url: shop.url, resolution: 'synthesized' as const }))] };
   assert.equal((await replay(checked)).ok, true);
 });
+
+test('page-ready checks and a step\'s own timeout are kept — the honest form of a sleep', async () => {
+  const { recording, warnings, dropped } = await parse(`
+  await page.goto('/slow');
+  await expect(page.getByRole('button', { name: 'Sign in' })).toBeEnabled({ timeout: 15000 });
+  await expect(page.getByRole('button', { name: 'Pay' })).toBeDisabled();
+  await expect(page.getByRole('button', { name: 'Pay' })).not.toBeEnabled();
+  await expect(page.getByRole('textbox', { name: 'Code' })).toBeFocused();
+  await expect(page.getByRole('textbox', { name: 'Code' })).toBeEditable();
+  await expect(page.getByRole('heading', { name: 'Sign in' })).toHaveText('Sign in', { timeout: 8000 });
+  await page.getByRole('heading').waitFor({ timeout: 3000 });
+  await page.waitForURL('**/slow', { timeout: 20000 });`);
+  assert.deepEqual(warnings, []);
+  assert.deepEqual(dropped, []);
+  assert.deepEqual(recording.events.slice(1).map((e) => [e.hints?.assert ?? e.action, e.hints?.timeoutMs]), [
+    ['enabled', 15000], ['disabled', undefined], ['disabled', undefined], ['focused', undefined], ['editable', undefined],
+    ['text', 8000], ['visible', 3000], ['wait_url', 20000],
+  ]);
+});
+
+test('a step that waits for the page to be ready: its own timeout passes where the default would fail', { timeout: 60_000 }, async () => {
+  const { recording } = await parse(`
+  await page.goto('/slow');
+  await expect(page.getByRole('textbox', { name: 'Code' })).toBeFocused();
+  await expect(page.getByRole('button', { name: 'Sign in' })).toBeDisabled();
+  await expect(page.getByRole('button', { name: 'Sign in' })).toBeEnabled({ timeout: 10000 });
+  await page.getByRole('button', { name: 'Sign in' }).click();`, shop.url);
+  const ok = await replay(recording, { timeoutMs: 500 });
+  assert.equal(ok.ok, true, JSON.stringify(ok.steps.filter((s) => !s.ok)));
+
+  const { hints: _h, ...noWait } = recording.events[3]!;
+  const hurried = await replay({ ...recording, events: recording.events.map((e, i) => (i === 3 ? { ...noWait, hints: { assert: 'enabled' } } : e)) }, { timeoutMs: 500 });
+  assert.equal(hurried.ok, false, 'without its own timeout, the step gives up before the page is ready');
+  assert.match(hurried.steps[3]!.error!, /expected .* to be enabled/);
+
+  const flow = { app: 'shop', slug: 'slow', title: 'Slow', intent: 'slow', destructive: false, steps: stepsFrom(recording) } as unknown as Flow;
+  const code = emitFlow(flow, 'playwright-ts').code;
+  assert.match(code, /toBeEnabled\(\{ timeout: 10000 \}\)/);
+  assert.match(code, /toBeFocused\(\)/);
+});

@@ -98,7 +98,8 @@ export async function recordRun(opts: {
     const via = step?.role && step.name ? { role: step.role, name: step.name } : undefined;
     await c.pages.updateOne(
       { app, sig },
-      { $set: { lastSeen: now }, $setOnInsert: { app, sig, urlPattern: pageOf(sig), links: [], firstSeen: now } },
+      // What it looked like, kept so the next visit can say what changed.
+      { $set: { lastSeen: now, ...(outcome.outline ? { outline: outcome.outline, outlineAt: now } : {}) }, $setOnInsert: { app, sig, urlPattern: pageOf(sig), links: [], firstSeen: now } },
       { upsert: true },
     );
     // A link belongs to the page it leaves FROM: "on prev, clicking `via` leads to sig".

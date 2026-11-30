@@ -326,11 +326,14 @@ const ADDABLE: Record<string, readonly string[]> = {
   human: ['untilText', 'untilUrl', 'untilResponse'],
   // A check of what the page shows — how a flow should end. Addressed by
   // role + name, which is a look, not a click.
-  assert: ['assert'],
-  wait_response: ['method', 'status', 'field', 'equals', 'above', 'urlRegex', 'urlFlags'],
-  wait_url: [],
-  wait_text: [],
+  assert: ['assert', 'timeoutMs'],
+  wait_response: ['method', 'status', 'field', 'equals', 'above', 'urlRegex', 'urlFlags', 'timeoutMs'],
+  wait_url: ['timeoutMs'],
+  wait_text: ['timeoutMs'],
 };
+
+/** What an added assert may check: no expected value, or text to expect. */
+const ADDABLE_CHECKS = ['visible', 'hidden', 'checked', 'unchecked', 'enabled', 'disabled', 'editable', 'focused', 'text', 'contains'];
 
 export interface StepToAdd {
   /** Goes in front of the step at this index; the flow's length appends. */
@@ -356,7 +359,11 @@ export function checkAdditions(flow: Pick<Flow, 'steps' | 'startUrl'>, adds: Ste
     const isAssert = action === 'assert';
     if (isAssert) {
       if (typeof role !== 'string' || typeof name !== 'string' || !name.trim()) problems.push(`${at}.step: an assert needs role and name, e.g. {"role":"heading","name":"Visit booked"}`);
-      if (!['visible', 'hidden', 'checked', 'unchecked', 'text', 'contains'].includes(String(kind))) problems.push(`${at}.step.hints.assert must be visible, hidden, checked, unchecked, text or contains`);
+      if (!ADDABLE_CHECKS.includes(String(kind))) problems.push(`${at}.step.hints.assert must be one of ${ADDABLE_CHECKS.join(', ')}`);
+    }
+    const ms = (hints as { timeoutMs?: unknown } | undefined)?.timeoutMs;
+    if (ms !== undefined && (!Number.isInteger(ms) || (ms as number) < 1000 || (ms as number) > 600_000)) {
+      problems.push(`${at}.step.hints.timeoutMs must be a whole number of ms from 1000 to 600000`);
     }
     const needsValue = !isAssert || kind === 'text' || kind === 'contains';
     if (needsValue && (typeof value !== 'string' || !value.trim())) {

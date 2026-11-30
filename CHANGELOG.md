@@ -24,6 +24,18 @@ What changed in each release of `@jeffawe/understudy`. Newest first.
   main flow's.
   `baseUrl` / `--base-url` runs flows against the app at another address,
   such as a preview deploy.
+- **Page-ready checks.** `toBeEnabled`, `toBeDisabled`, `toBeEditable` and
+  `toBeFocused` are kept from scripts and replayed, and can be added to a
+  saved flow. A `{ timeout }` on a check or a wait lets that one step wait
+  longer than the rest: the way to wait for a slow login, instead of a sleep.
+- **What changed on a page.** Runs and sessions keep each page's controls
+  (never field values). A session says how a page differs from the last time
+  it looked otherwise (`sinceLastSeen`). Recall warns when one of the best
+  flow's pages has looked different since it last passed (`pagesChanged`).
+- **Suggestions when a session saves.** Waits for steps that worked only on
+  the second try or ran slow, facts for follow-up questions it revealed, and
+  controls that stayed disabled (maybe an app state the flow needs). They are
+  for the user to approve; nothing is written by itself.
 - **Run up to the commit.** `understudy_run { stopBeforeCommit: true }` and
   `--until-commit` run a flow or plan that would buy or book something, up to
   that step. The step's control is checked, and never pressed.

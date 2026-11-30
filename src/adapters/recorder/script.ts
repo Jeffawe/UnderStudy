@@ -82,14 +82,23 @@ const NAME_LOOKUPS: Record<string, NameLookup | undefined> = {
  *   expect(locator).toHaveValue(x)                    → assert value
  *   expect(locator).toBeChecked() / not.toBeChecked() → assert checked / unchecked
  *   page.waitForSelector(css)                         → assert visible
+ *   expect(locator).toBeEnabled() / toBeDisabled()    → assert enabled / disabled
+ *   expect(locator).toBeEditable() / toBeFocused()    → assert editable / focused
+ *
+ * `{ timeout: n }` on any of them, or on a wait, becomes `hints.timeoutMs`:
+ * that one step may wait longer — the honest form of a sleep before it.
  */
 export const KEPT_ASSERTIONS = [
   'toHaveURL', 'toHaveTitle', 'toBeVisible', 'toBeHidden', 'toHaveText',
-  'toContainText', 'toHaveValue', 'toBeChecked', 'waitForURL', 'waitForSelector',
+  'toContainText', 'toHaveValue', 'toBeChecked', 'toBeEnabled', 'toBeDisabled',
+  'toBeEditable', 'toBeFocused', 'waitForURL', 'waitForSelector',
 ] as const;
 
 /** What an `assert` step checks, in `hints.assert`. */
-export type AssertKind = 'visible' | 'hidden' | 'text' | 'contains' | 'value' | 'checked' | 'unchecked' | 'title';
+export type AssertKind = 'visible' | 'hidden' | 'text' | 'contains' | 'value' | 'checked' | 'unchecked' | 'title'
+  // Page-ready checks: a control that is there but not usable yet ("Sign in"
+  // stays disabled until the app has loaded) is what made scripts sleep.
+  | 'enabled' | 'disabled' | 'editable' | 'focused';
 
 /** Waits that need nothing kept: replay already settles the page after every step. */
 const SETTLING_WAITS = new Set(['waitForLoadState', 'waitForNavigation']);
@@ -639,7 +648,7 @@ export async function parseScript(
   const refuse = (why: string, node: ts.Node) => warnings.push(`${why}: ${snippet(node)}`);
 
   /** A URL wait, from `waitForURL(x)` or `expect(page).toHaveURL(x)`. */
-  const pushWaitUrl = (arg: ts.Expression | undefined, node: ts.Node) => {
+  const pushWaitUrl = (arg: ts.Expression | undefined, node: ts.Node, more: Record<string, unknown> = {}) => {
     const match = textMatch(arg);
     if (!match) return refuse('URL wait with a non-literal URL — write it as a string, glob or /regex/', node);
     events.push({
@@ -649,7 +658,7 @@ export async function parseScript(
       value: match.source,
       url: currentUrl,
       resolution: 'script-literal',
-      ...(match.regex ? { hints: { urlRegex: true, urlFlags: match.flags } } : {}),
+      ...(match.regex || Object.keys(more).length ? { hints: { ...(match.regex ? { urlRegex: true, urlFlags: match.flags } : {}), ...more } } : {}),
     });
     // A wait for a plain address says which page the steps after it are on —
     // the best a static read can do. A regex or a glob names no single page.
@@ -661,10 +670,11 @@ export async function parseScript(
   };
 
   /** A `wait_response` step from what waitForResponse() was given. */
-  const pushWaitResponse = (arg: ts.Expression | undefined, node: ts.Node) => {
+  const pushWaitResponse = (arg: ts.Expression | undefined, node: ts.Node, more: Record<string, unknown> = {}) => {
     const { check, why } = responseWaitFrom(arg);
     if (!check) return refuse(why ?? 'waitForResponse() it could not read', node);
-    const { url, ...rest } = check;
+    const { url, ...found } = check;
+    const rest = { ...found, ...more };
     events.push({
       seq: events.length, ts: events.length, action: 'wait_response', value: url,
       url: currentUrl, resolution: 'script-literal', ...(Object.keys(rest).length ? { hints: rest } : {}),
@@ -677,10 +687,10 @@ export async function parseScript(
   const deferred = new Map<string, ts.CallExpression>();
 
   /** An `assert` step on an element (or, for `title`, the page). */
-  const pushAssert = (t: Target, kind: AssertKind, arg: ts.Expression | undefined, node: ts.Node) => {
+  const pushAssert = (t: Target, kind: AssertKind, arg: ts.Expression | undefined, node: ts.Node, more: Record<string, unknown> = {}) => {
     const needsValue = kind === 'text' || kind === 'contains' || kind === 'value' || kind === 'title';
     let valued: { value?: string; valueRef?: string } = {};
-    const extra: Record<string, unknown> = { assert: kind };
+    const extra: Record<string, unknown> = { assert: kind, ...more };
     if (needsValue) {
       const match = textMatch(arg);
       if (match) {
@@ -722,10 +732,13 @@ export async function parseScript(
     }
     const arg = node.arguments[0];
     const { matcher, negated } = ex;
+    // `{ timeout }` comes after the expected value, or first when there is none.
+    const valued = ['toHaveURL', 'toHaveTitle', 'toHaveText', 'toContainText', 'toHaveValue'].includes(matcher);
+    const more = timeoutHint(node.arguments[valued ? 1 : 0]);
 
     if (t.bare) {
-      if (matcher === 'toHaveURL' && !negated) return pushWaitUrl(arg, node);
-      if (matcher === 'toHaveTitle' && !negated) return pushAssert(t, 'title', arg, node);
+      if (matcher === 'toHaveURL' && !negated) return pushWaitUrl(arg, node, more);
+      if (matcher === 'toHaveTitle' && !negated) return pushAssert(t, 'title', arg, node, more);
       return drop(`page assertion ${negated ? 'not.' : ''}${matcher}() is not kept`, node);
     }
     if (!addresses(t.merged)) return drop('assertion on an element with no usable locator, not kept', node);
@@ -735,13 +748,17 @@ export async function parseScript(
       matcher === 'toBeVisible' ? (negated ? 'hidden' : 'visible')
       : matcher === 'toBeHidden' ? (negated ? 'visible' : 'hidden')
       : matcher === 'toBeChecked' ? (negated ? 'unchecked' : 'checked')
+      : matcher === 'toBeEnabled' ? (negated ? 'disabled' : 'enabled')
+      : matcher === 'toBeDisabled' ? (negated ? 'enabled' : 'disabled')
       : negated ? undefined
+      : matcher === 'toBeEditable' ? 'editable'
+      : matcher === 'toBeFocused' ? 'focused'
       : matcher === 'toHaveText' ? 'text'
       : matcher === 'toContainText' ? 'contains'
       : matcher === 'toHaveValue' ? 'value'
       : undefined;
     if (!kind) return drop(`assertion ${negated ? 'not.' : ''}${matcher}() is not kept`, node);
-    pushAssert(t, kind, arg, node);
+    pushAssert(t, kind, arg, node, more);
   };
 
   const visit = (node: ts.Node): void => {
@@ -753,7 +770,7 @@ export async function parseScript(
     if (ts.isAwaitExpression(node) && ts.isIdentifier(node.expression) && deferred.has(node.expression.text)) {
       const call = deferred.get(node.expression.text)!;
       deferred.delete(node.expression.text);
-      pushWaitResponse(call.arguments[0], call);
+      pushWaitResponse(call.arguments[0], call, timeoutHint(call.arguments[1]));
       return;
     }
 
@@ -868,17 +885,17 @@ export async function parseScript(
       // WAITS on the page.
       if (!action && WAIT_METHODS.has(method) && readTarget(node.expression.expression).rooted) {
         const arg = node.arguments[0];
-        if (method === 'waitForURL') pushWaitUrl(arg, node);
+        if (method === 'waitForURL') pushWaitUrl(arg, node, timeoutHint(node.arguments[1]));
         else if (method === 'waitForSelector') {
           const css = arg ? text(arg) : undefined;
           if (css === undefined) refuse('waitForSelector with a non-literal selector', node);
           else {
             const state = readState(node.arguments[1]);
             const kind: AssertKind = state === 'hidden' || state === 'detached' ? 'hidden' : 'visible';
-            pushAssert({ rooted: true, bare: false, merged: { css } }, kind, undefined, node);
+            pushAssert({ rooted: true, bare: false, merged: { css } }, kind, undefined, node, timeoutHint(node.arguments[1]));
           }
         } else if (method === 'waitForResponse') {
-          pushWaitResponse(node.arguments[0], node);
+          pushWaitResponse(node.arguments[0], node, timeoutHint(node.arguments[1]));
         } else if (!SETTLING_WAITS.has(method)) {
           refuse(`${method}() can't be replayed — wait for what it leads to (waitForResponse, waitForURL, or a locator's waitFor())`, node);
         } else if (method === 'waitForLoadState' && arg && text(arg) === 'networkidle') {
@@ -897,7 +914,7 @@ export async function parseScript(
         else if (t.bare || !addresses(t.merged)) refuse('waitFor() on something with no usable locator', node);
         else {
           const state = readState(node.arguments[0]);
-          pushAssert(t, state === 'hidden' || state === 'detached' ? 'hidden' : 'visible', undefined, node);
+          pushAssert(t, state === 'hidden' || state === 'detached' ? 'hidden' : 'visible', undefined, node, timeoutHint(node.arguments[0]));
         }
       }
 
@@ -1041,6 +1058,21 @@ function readUntil(node: ts.Node | undefined): { url?: string; text?: string; re
     } else out.unsupported.push(key);
   }
   return out;
+}
+
+/**
+ * `{ timeout: 15000 }` in a call's options → `{ timeoutMs: 15000 }`, the hint
+ * replay reads to let this one step wait longer than the rest.
+ */
+function timeoutHint(node: ts.Node | undefined): { timeoutMs?: number } {
+  if (!node || !ts.isObjectLiteralExpression(node)) return {};
+  for (const prop of node.properties) {
+    if (ts.isPropertyAssignment(prop) && ts.isIdentifier(prop.name) && prop.name.text === 'timeout' && ts.isNumericLiteral(prop.initializer)) {
+      const ms = Number(prop.initializer.text.replace(/_/g, ''));
+      if (ms > 0) return { timeoutMs: ms };
+    }
+  }
+  return {};
 }
 
 /** `{ state: 'hidden' }` → 'hidden'. */
