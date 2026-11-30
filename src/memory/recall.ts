@@ -17,12 +17,15 @@
 
 import type { Cutoffs, Flow, Note, Step } from '../store/types.js';
 import { collections, vectorSearch } from '../store/db.js';
+import { checkVariant, pickVariant, resolveFlow, runsOf, variantDiff } from '../flows/variants.js';
 import { embed, embedderConfig, VOYAGE_DEFAULT, type EmbedderConfig } from '../store/embed.js';
 import { valuesFromEnv, valueEnvNames } from '../store/settings.js';
 import { describeResponse, forced, humanUntil, literalValue, responseCheckOf, valueRefsOf } from '../core/recording.js';
 
 export interface FlowMatch {
   slug: string;
+  /** This is the variant's copy of the flow, not the main one. */
+  variant?: string;
   title: string;
   kind: Flow['kind'];
   madeBy: 'user' | 'agent';
@@ -171,6 +174,8 @@ export interface Recall {
   notes: NoteMatch[];
   /** Matching by meaning: the cutoffs the verdict used, and where they came from. */
   cutoffs?: Cutoffs & { source: CutoffSource };
+  /** When the best flow is a variant's copy: how its steps differ from the main flow's. */
+  differsFromMain?: string[];
 }
 
 /**
@@ -252,7 +257,7 @@ export function wordScore(goal: string, flow: Pick<Flow, 'slug' | 'title' | 'int
 }
 
 const toMatch = (f: Flow & { score?: number }, score: number): FlowMatch => ({
-  slug: f.slug, title: f.title, kind: f.kind, madeBy: f.madeBy ?? 'user', proven: f.proven !== false,
+  slug: f.slug, ...(f.variant ? { variant: f.variant } : {}), title: f.title, kind: f.kind, madeBy: f.madeBy ?? 'user', proven: f.proven !== false,
   ...(f.proven === false && f.unprovenBecause ? { unprovenBecause: f.unprovenBecause } : {}),
   ...(f.provenUpTo !== undefined ? { provenUpTo: f.provenUpTo } : {}),
   ...(f.requires?.length ? { requires: f.requires } : {}), ...(f.establishes?.length ? { establishes: f.establishes } : {}), score,
@@ -306,14 +311,16 @@ const HISTORY_RUNS = 200;
  * the first failed step is inside its steps (`starts`), and a pass up to a
  * commit counts, since that is all a commit-shaped flow is ever run to.
  */
-export async function withHistory(app: string, matches: FlowMatch[]): Promise<FlowMatch[]> {
+export async function withHistory(app: string, matches: FlowMatch[], variant?: string): Promise<FlowMatch[]> {
   if (!matches.length) return matches;
   const slugs = matches.map((m) => m.slug);
   const { runs } = await collections();
+  // A variant's copy has the variant's runs as its history; a main flow, the
+  // runs made without a variant.
   const recent = await runs
     .find(
-      { app, plan: { $in: slugs }, mode: { $in: ['replay', 'run'] }, status: { $in: ['passed', 'failed'] } },
-      { projection: { plan: 1, starts: 1, status: 1, steps: 1, stoppedBefore: 1, accepted: 1, startedAt: 1 } },
+      { app, plan: { $in: slugs }, mode: { $in: ['replay', 'run'] }, status: { $in: ['passed', 'failed'] }, ...(variant ? { $or: [runsOf(), runsOf(variant)] } : runsOf()) },
+      { projection: { plan: 1, starts: 1, status: 1, steps: 1, stoppedBefore: 1, accepted: 1, startedAt: 1, variant: 1 } },
     )
     .sort({ startedAt: -1 })
     .limit(HISTORY_RUNS)
@@ -325,6 +332,7 @@ export async function withHistory(app: string, matches: FlowMatch[]): Promise<Fl
     const failedStep = run.status === 'failed' ? run.steps.find((s) => !s.ok) : undefined;
     for (const [i, slug] of run.plan.entries()) {
       if (!slugs.includes(slug)) continue;
+      if (matches.find((m) => m.slug === slug)?.variant !== run.variant) continue;
       const start = run.starts?.[i] ?? 0;
       const end = run.starts?.[i + 1] ?? Infinity;
       const h = seen.get(slug) ?? {};
@@ -343,9 +351,8 @@ export async function withHistory(app: string, matches: FlowMatch[]): Promise<Fl
 }
 
 /** The best flow's steps and the login values they need, for an agent driving it itself. */
-async function plan(app: string, slug: string): Promise<Pick<Recall, 'steps' | 'needs'>> {
-  const { flows } = await collections();
-  const flow = await flows.findOne({ app, slug }, { projection: { steps: 1 } });
+async function plan(app: string, slug: string, variant?: string): Promise<Pick<Recall, 'steps' | 'needs'>> {
+  const flow = await resolveFlow(app, slug, variant);
   if (!flow) return {};
   const steps = flow.steps.map(briefStep);
   const refs = valueRefsOf(flow.steps);
@@ -359,19 +366,27 @@ async function plan(app: string, slug: string): Promise<Pick<Recall, 'steps' | '
  * the login values it needs — what an agent driving the flow itself wants. Off
  * for the planner, which only needs to know which flow.
  */
-export async function recall(app: string, goal: string, opts: { limit?: number; withSteps?: boolean } = {}): Promise<Recall> {
+export async function recall(app: string, goal: string, opts: { limit?: number; withSteps?: boolean; variant?: string } = {}): Promise<Recall> {
+  const r = await recallFlows(app, goal, opts);
+  if (!r.best?.variant) return r;
+  return { ...r, differsFromMain: await variantDiff(app, r.best.slug, r.best.variant) };
+}
+
+async function recallFlows(app: string, goal: string, opts: { limit?: number; withSteps?: boolean; variant?: string }): Promise<Recall> {
   const limit = opts.limit ?? 5;
+  const variant = checkVariant(opts.variant);
   const c = await collections();
   const needle = goal.trim().toLowerCase();
+  const steps = (slug: string) => (opts.withSteps ? plan(app, slug, variant) : Promise.resolve({}));
 
   // 1. The goal names a flow exactly: no search needed, and no doubt.
-  const exact = await c.flows.findOne(
+  const [exact] = pickVariant(await c.flows.find(
     { app, $or: [{ slug: needle }, { title: { $regex: `^${needle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, $options: 'i' } }] },
     { projection: { embedding: 0, steps: 0 } },
-  );
+  ).toArray(), variant);
   if (exact) {
-    const [best] = await withHistory(app, [toMatch(exact, 1)]) as [FlowMatch];
-    return { goal, method: 'exact', verdict: 'known', best, why: withWarnings('named exactly', best), flows: [best], notes: [], ...(opts.withSteps ? await plan(app, best.slug) : {}) };
+    const [best] = await withHistory(app, [toMatch(exact, 1)], variant) as [FlowMatch];
+    return { goal, method: 'exact', verdict: 'known', best, why: withWarnings('named exactly', best), flows: [best], notes: [], ...(await steps(best.slug)) };
   }
 
   // 2. By meaning, if there's a model.
@@ -379,11 +394,12 @@ export async function recall(app: string, goal: string, opts: { limit?: number; 
   if (cfg) {
     const [vector] = await embed([goal], 'query', cfg);
     const [flows, notes, rule] = await Promise.all([
-      vectorSearch(c.flows, app, vector!, { limit }),
+      // Extra, since other variants' copies are dropped after.
+      vectorSearch(c.flows, app, vector!, { limit: limit * 3 }).then((found) => pickVariant(found, variant).slice(0, limit)),
       vectorSearch(c.notes, app, vector!, { limit }),
       cutoffsFor(app, cfg),
     ]);
-    const matches = await withHistory(app, rank(flows.map((f) => toMatch(f, f.score))));
+    const matches = await withHistory(app, rank(flows.map((f) => toMatch(f, f.score))), variant);
     const judged = judge(matches.map((m) => m.score), rule);
     const { verdict } = judged;
     let why = verdict === 'known' ? withWarnings(judged.why, matches[0]) : judged.why;
@@ -393,20 +409,20 @@ export async function recall(app: string, goal: string, opts: { limit?: number; 
     const { source, ...cutoffs } = rule;
     return {
       goal, method: 'meaning', verdict, why, flows: matches, cutoffs: { ...cutoffs, source },
-      ...(verdict === 'known' ? { best: matches[0]!, ...(opts.withSteps ? await plan(app, matches[0]!.slug) : {}) } : {}),
+      ...(verdict === 'known' ? { best: matches[0]!, ...(await steps(matches[0]!.slug)) } : {}),
       notes: notes.map((n) => ({ kind: n.kind, text: n.text, score: n.score })),
     };
   }
 
   // 3. By words, with no model. Corpora are small, so scoring every flow is fine.
-  const all = await c.flows.find({ app }, { projection: { slug: 1, title: 1, intent: 1, kind: 1, madeBy: 1, proven: 1, unprovenBecause: 1, provenUpTo: 1, requires: 1, establishes: 1, destructive: 1, requiresSession: 1 } }).toArray();
+  const all = pickVariant(await c.flows.find({ app }, { projection: { slug: 1, variant: 1, title: 1, intent: 1, kind: 1, madeBy: 1, proven: 1, unprovenBecause: 1, provenUpTo: 1, requires: 1, establishes: 1, destructive: 1, requiresSession: 1 } }).toArray(), variant);
   const matches = all
     .map((f) => toMatch(f as Flow, wordScore(goal, f as Flow)))
     .filter((m) => m.score > 0);
-  const ranked = await withHistory(app, rank(matches).slice(0, limit));
+  const ranked = await withHistory(app, rank(matches).slice(0, limit), variant);
   const { verdict, why } = judge(ranked.map((m) => m.score), WORDS);
   return {
     goal, method: 'words', verdict, why: verdict === 'known' ? withWarnings(why, ranked[0]) : why, flows: ranked, notes: [],
-    ...(verdict === 'known' ? { best: ranked[0]!, ...(opts.withSteps ? await plan(app, ranked[0]!.slug) : {}) } : {}),
+    ...(verdict === 'known' ? { best: ranked[0]!, ...(await steps(ranked[0]!.slug)) } : {}),
   };
 }

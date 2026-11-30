@@ -12,7 +12,8 @@ import { parseScript } from '../adapters/recorder/script.js';
 import { startExtensionRecorder, DEFAULT_PORT, extensionDir, firefoxExtensionDir } from '../adapters/recorder/extension.js';
 import { listRecordings, loadRecording, saveRecording } from '../core/recording-store.js';
 import { loadSession, saveSession } from '../core/auth-cache.js';
-import { buildRecording, type RawRecording } from '../core/recording.js';
+import { buildRecording, rebase, type RawRecording } from '../core/recording.js';
+import { checkVariant, dropVariant, promoteVariant, resolveFlow, runsOf, variantDiff } from '../flows/variants.js';
 import type { ReplayResult } from '../core/replay.js';
 import { execute, prove, MissingValuesError, type ExecuteOptions } from '../flows/execute.js';
 import { destructiveControls, remember } from '../memory/notes.js';
@@ -74,6 +75,10 @@ COMMANDS
   distill <app> <flow>  print a saved flow's steps for an agent to name and split
   remember <app> <file> store facts, lessons and findings from a JSON batch
   emit <app> <flow>     print a saved flow as a Playwright or Cypress test
+  promote <app> <flow> --variant <name>
+                        make a variant the main flow, once its branch has merged
+  drop <app> <flow> --variant <name>
+                        delete a variant's copy; that variant uses the main flow again
 
   MCP server for agents: understudy-mcp (see REASONER.md).
 
@@ -99,6 +104,9 @@ REPLAY and SAVE
   --headed              watch it replay
   --allow-purchases     replay a flow marked destructive (refused by default)
   --until-commit        run a destructive flow up to its commit step: checked, never pressed
+  --variant <name>      a branch or deploy: use (or save) its copy of each flow, never
+                        the main one — also for run, recall, prove, edit and emit
+  --base-url <url>      run against the app at this address, e.g. a preview deploy
 
 SAVE
   --slug <name>         the flow's short name (default: made from the name)
@@ -664,9 +672,11 @@ async function cmdReplayFlow(app: string, slug: string, flags: Flags) {
  * Shared by `replay <app> <flow>` and `run <app> "<goal>"`.
  */
 async function runSavedFlow(app: string, slug: string, flags: Flags, how: { mode: 'replay' | 'run'; goal?: string }) {
-  const { flows } = await store.collections();
-  const flow = await flows.findOne({ app, slug });
+  const variant = variantFlag(flags);
+  const flow = await resolveFlow(app, slug, variant);
   if (!flow) fail(`no flow '${slug}' for app '${app}'`, `understudy flows ${app}`);
+  if (flow.variant) console.log(`variant  ${flow.variant}'s copy of '${slug}'`);
+  else if (variant) console.log(`variant  ${variant} has no copy of '${slug}' — running the main flow`);
 
   // Up to the commit: the first step that commits something, counting facts.
   const untilCommit = flags.has('until-commit') && !flags.has('allow-purchases');
@@ -684,14 +694,16 @@ async function runSavedFlow(app: string, slug: string, flags: Flags, how: { mode
 
   console.log(`running ${app}/${slug} — ${flow.title}\n`);
   if (flow.proven === false) console.log(`note: '${slug}' is UNPROVEN (${flow.unprovenBecause}) — this run will tell.\n`);
-  const recording = recordingFrom(flow);
+  const baseUrl = str(flags.get('base-url'));
+  const recording = baseUrl ? rebase(recordingFrom(flow), baseUrl) : recordingFrom(flow);
   if (commit) console.log(`stopping before step ${commit.index}: ${commit.reason}\n`);
   const result = await executeWithReport(recording, flags, { useLessons: true, ...(commit ? { stopBefore: recording.events[commit.index]!.seq } : {}) });
   printReplay(result);
   const run = await recordRun({
     app, flow: slug, result, steps: flow.steps, mode: how.mode, ...(how.goal ? { goal: how.goal } : {}), ...(flow.proven === false ? { unproven: true } : {}),
+    ...(variant ? { variant } : {}),
   });
-  if (await proveByRun(app, slug, result)) console.log(`\nproven   '${slug}' passed, so it's no longer marked unproven`);
+  if (await proveByRun(app, slug, result, 0, variant)) console.log(`\nproven   '${slug}' passed, so it's no longer marked unproven`);
   printRunReport(run);
   if (!result.ok) process.exitCode = 3;
 }
@@ -719,6 +731,10 @@ function printRecall(r: Recall, showSteps = false) {
       for (const s of r.steps) console.log(`  ${stepLine(s)}`);
     }
   }
+  if (r.differsFromMain?.length) {
+    console.log(`\n${r.best!.slug} @${r.best!.variant}, against the main flow:`);
+    for (const line of r.differsFromMain) console.log(`  ${line}`);
+  }
   for (const need of r.needs ?? []) {
     console.log(`needs    ${need.placeholder} — from ${need.readFrom.join(' or ')}: ${need.set ? 'set' : 'NOT SET'}`);
   }
@@ -728,7 +744,8 @@ function printRecall(r: Recall, showSteps = false) {
 async function cmdRecall(positional: string[], flags: Flags) {
   const [app, ...goalWords] = positional;
   if (!app || !goalWords.length) fail('recall needs an app and a goal', 'understudy recall myapp "log in"');
-  printRecall(await recall(app, goalWords.join(' '), { withSteps: true, limit: Number(str(flags.get('limit')) ?? 5) }), flags.has('steps'));
+  const variant = variantFlag(flags);
+  printRecall(await recall(app, goalWords.join(' '), { withSteps: true, limit: Number(str(flags.get('limit')) ?? 5), ...(variant ? { variant } : {}) }), flags.has('steps'));
 }
 
 /**
@@ -752,11 +769,13 @@ async function cmdRun(positional: string[], flags: Flags) {
       ...(flags.has('dry-run') ? { dryRun: true } : {}),
       ...(flags.has('allow-purchases') ? { allowPurchases: true } : {}),
       ...(flags.has('until-commit') ? { stopBeforeCommit: true } : {}),
+      ...(variantFlag(flags) ? { variant: variantFlag(flags)! } : {}),
+      ...(str(flags.get('base-url')) ? { baseUrl: str(flags.get('base-url'))! } : {}),
     });
     return reportPlan(state, flags);
   }
 
-  const r = await recall(app, goal);
+  const r = await recall(app, goal, variantFlag(flags) ? { variant: variantFlag(flags)! } : {});
   printRecall(r);
 
   if (r.verdict !== 'known' || !r.best) {
@@ -914,8 +933,14 @@ async function cmdSave(positional: string[], flags: Flags) {
     values: valuesFromFlags(flags), headed: flags.has('headed'),
     verify: !flags.has('no-verify'), force: flags.has('force'),
     ...(slug ? { slug } : {}), ...(intent ? { intent } : {}),
+    ...(variantFlag(flags) ? { variant: variantFlag(flags)! } : {}),
   });
 }
+
+/** --variant, checked. */
+const variantFlag = (flags: Flags) => {
+  try { return checkVariant(str(flags.get('variant'))); } catch (e) { return fail((e as Error).message); }
+};
 
 /** Ask a yes/no question in the terminal. No terminal (piped, scripted): the answer is no. */
 async function askYesNo(question: string, byDefault = false): Promise<boolean> {
@@ -1099,7 +1124,7 @@ async function cmdEdit(positional: string[], flags: Flags) {
   const raw = str(flags.get('step')) ?? fail(`edit needs --step '<json>'`);
   let step: Record<string, unknown>;
   try { step = JSON.parse(raw); } catch { fail(`--step isn't JSON: ${raw}`); }
-  const flow = await editFlow(app, slug, [{ before, step: step! }]).catch((e: Error) => fail(e.message));
+  const flow = await editFlow(app, slug, [{ before, step: step! }], variantFlag(flags)).catch((e: Error) => fail(e.message));
   console.log(`added    step ${before} to ${app}/${slug} (${flow.steps.length} steps now)`);
   console.log(`         UNPROVEN until a run passes — understudy prove ${app} ${slug}`);
 }
@@ -1108,7 +1133,7 @@ async function cmdEdit(positional: string[], flags: Flags) {
 async function cmdProve(positional: string[], flags: Flags) {
   const app = positional[0] ?? fail('prove needs an app and a flow', 'understudy prove myapp book-a-visit');
   const slug = positional[1] ?? fail('prove needs a flow', `understudy flows ${app}`);
-  const out = await withLoginValues(valuesFromFlags(flags), (values) => proveFlow(app, slug, { values, headed: flags.has('headed') }))
+  const out = await withLoginValues(valuesFromFlags(flags), (values) => proveFlow(app, slug, { values, headed: flags.has('headed'), ...(variantFlag(flags) ? { variant: variantFlag(flags)! } : {}) }))
     .catch((e: Error) => fail(e.message));
   if (out.commit) console.log(`stopping before step ${out.commit.index}: ${out.commit.reason}\n`);
   printReplay(out.result);
@@ -1122,17 +1147,19 @@ async function cmdProve(positional: string[], flags: Flags) {
 async function cmdFlows(positional: string[]) {
   const app = positional[0] ?? fail('flows needs an app name', 'understudy flows myapp');
   const { flows, runs } = await store.collections();
-  const rows = await flows.find({ app }, { projection: { embedding: 0, steps: 0 } }).sort({ slug: 1 }).toArray();
+  const rows = await flows.find({ app }, { projection: { embedding: 0, steps: 0 } }).sort({ slug: 1, variant: 1 }).toArray();
   if (!rows.length) {
     console.log(`no flows for '${app}' yet — record one, then \`understudy save <hash> "<name>"\``);
     return;
   }
   for (const f of rows) {
-    const last = await runs.find({ app, plan: [f.slug] }).sort({ startedAt: -1 }).limit(1).next();
+    const last = await runs.find({ app, plan: [f.slug], ...runsOf(f.variant) }).sort({ startedAt: -1 }).limit(1).next();
     const status = last ? `${last.status} ${last.startedAt.toISOString().slice(0, 16).replace('T', ' ')}` : 'never run';
     const marks = [f.proven === false && 'UNPROVEN', f.provenUpTo !== undefined && `proven to step ${f.provenUpTo}`, f.destructive && 'DESTRUCTIVE', f.requiresSession && 'needs session', f.kind === 'segment' && 'segment', f.madeBy === 'agent' && 'made by an agent']
       .filter(Boolean).join(', ');
-    console.log(`  ${f.slug.padEnd(32)} ${status.padEnd(24)} ${f.title}${marks ? `  [${marks}]` : ''}`);
+    const name = f.variant ? `${f.slug} @${f.variant}` : f.slug;
+    console.log(`  ${name.padEnd(32)} ${status.padEnd(24)} ${f.title}${marks ? `  [${marks}]` : ''}`);
+    if (f.variant) for (const line of (await variantDiff(app, f.slug, f.variant)).slice(0, 6)) console.log(`      ${line}`);
   }
 }
 
@@ -1161,14 +1188,32 @@ async function cmdFindings(positional: string[], flags: Flags) {
   }
 }
 
+/** promote <app> <flow> --variant <name> — the branch merged: its copy becomes the main flow. */
+async function cmdPromote(positional: string[], flags: Flags) {
+  const [app, slug] = positional;
+  if (!app || !slug) fail('promote needs an app and a flow', 'understudy promote myapp book-a-visit --variant feature/new-intake');
+  const variant = variantFlag(flags) ?? fail('promote needs --variant <name>: the copy to make the main flow');
+  const out = await promoteVariant(app, slug, variant).catch((e: Error) => fail(e.message));
+  console.log(`promoted ${app}/${slug} @${variant} — it is the main flow now${out.replaced ? ', replacing the old one' : ''}`);
+  if (out.staleSegments.length) console.log(`         segments cut from the old flow still hold its old steps: ${out.staleSegments.join(', ')} — distill ${slug} again`);
+}
+
+/** drop <app> <flow> --variant <name> — delete a variant's copy of a flow. */
+async function cmdDrop(positional: string[], flags: Flags) {
+  const [app, slug] = positional;
+  if (!app || !slug) fail('drop needs an app and a flow', 'understudy drop myapp book-a-visit --variant feature/new-intake');
+  const variant = variantFlag(flags) ?? fail('drop needs --variant <name>: the copy to delete (the main flow is never dropped this way)');
+  await dropVariant(app, slug, variant).catch((e: Error) => fail(e.message));
+  console.log(`dropped  ${app}/${slug} @${variant} — runs with ${variant} use the main flow again`);
+}
+
 /** emit <app> <flow> — print a saved flow as a Playwright or Cypress test. */
 async function cmdEmit(positional: string[], flags: Flags) {
   const [app, slug] = positional;
   if (!app || !slug) fail('emit needs an app and a flow', 'understudy emit myapp log-in --framework cypress-js');
   const framework = (str(flags.get('framework')) ?? 'playwright-ts') as Framework;
   if (framework !== 'playwright-ts' && framework !== 'cypress-js') fail('--framework must be playwright-ts or cypress-js');
-  const { flows } = await store.collections();
-  const flow = await flows.findOne({ app, slug });
+  const flow = await resolveFlow(app, slug, variantFlag(flags));
   if (!flow) fail(`no flow '${slug}' for app '${app}'`, `understudy flows ${app}`);
   const out = emitFlow(flow, framework);
   const file = str(flags.get('out'));
@@ -1226,6 +1271,8 @@ async function main() {
     case 'distill': return cmdDistill(rest, flags);
     case 'remember': return cmdRemember(rest);
     case 'emit': return cmdEmit(rest, flags);
+    case 'promote': return cmdPromote(rest, flags);
+    case 'drop': return cmdDrop(rest, flags);
     default: fail(`unknown command '${command}'`, 'understudy --help');
   }
 }

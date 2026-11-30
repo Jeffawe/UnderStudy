@@ -52,12 +52,18 @@ Then, mid-run, with the browser open:
   `save` keeps the steps that worked. Or ask the user to record it
   (`understudy_record`, then `understudy_save` once they've stopped), or save a
   Playwright script you wrote (`understudy_save` with `script`; read passwords
-  from `process.env`).
-- **A flow is stale?** Start a session along it (`flow`); it stops at the
-  step that fails. Fix that part, then save under the same name. Saving replays it first and keeps it only
+  from `process.env`). Saving replays it first and keeps it only
   if every step passes — or pass `verify: false` (with a `note`) when you know
   why the replay can't pass; it's kept as unproven until a run passes. Save what the user would want tested again; a one-off
   is enough as facts and lessons. Saving needs no permission.
+- **A flow is stale?** Start a session along it (`flow`); it stops at the
+  step that fails. Fix that part, then save under the same name.
+- **Testing a branch?** Pass `variant` (the branch name) to recall, run,
+  session and save, and `baseUrl` for its preview deploy. A variant gets its
+  own copy of each flow it changes, and never touches the main flow. When the
+  branch merges, ask the user, then `understudy_save { flow, variant,
+  promote: true }`. Recall shows what a variant changed (`differsFromMain`);
+  `drop: true` deletes a copy.
 - **Distilling** names a flow and splits it into reusable segments. **Ask the
   user before each one**; any flow may be distilled. Refer to steps by index
   only; preconditions are exactly `"authenticated"` or `"not authenticated"`;

@@ -34,6 +34,7 @@ import { startExtensionRecorder, extensionDir, type ExtensionRecorder } from '..
 import { saveRecording, loadRecording, recordingPath } from '../core/recording-store.js';
 import { editFlow, proveAndSave, proveFlow, type SaveOutcome } from '../flows/save.js';
 import type { RawRecording } from '../core/recording.js';
+import { promoteVariant } from '../flows/variants.js';
 import { startSession, step as sessionStep, look as sessionLook, saveSession, closeSession, closeAllSessions } from '../flows/session.js';
 import type { Flow } from '../store/types.js';
 import type { EndCheck } from '../core/replay.js';
@@ -201,13 +202,19 @@ function report(state: Extract<PlanState, { status: 'planned' }>, out: Awaited<R
   };
 }
 
+/** A branch or deploy's copy of flows, beside the main ones. */
+/** Described once, on recall; REASONER.md says the rest. */
+const variant = z.string().optional();
+const baseUrl = z.string().optional();
+
 const values = z.record(z.string(), z.string()).optional()
   .describe('Login values you fetched yourself, e.g. {"SECRET.password":"…"}; otherwise read from the user\'s settings. Never stored. Never ask the user to paste one into chat.');
 
 server.registerTool('understudy_recall', {
   description: 'Call first: what memory knows about a goal — closest flows, notes, a verdict. Free; nothing runs. A known flow comes with its steps and needed login values: run it with understudy_run or drive it yourself, and tell the user which. Unknown: the user records it (understudy_record), or you drive it and save the script (understudy_save).',
-  inputSchema: { app: z.string(), goal: z.string(), limit: z.number().int().positive().optional() },
-}, ({ app, goal, limit }) => wrap(() => recall(app, goal, { withSteps: true, ...(limit ? { limit } : {}) })));
+  inputSchema: { app: z.string(), goal: z.string(), limit: z.number().int().positive().optional(),
+    variant: variant.describe('A branch: its copies of flows.') },
+}, ({ app, goal, limit, variant: v }) => wrap(() => recall(app, goal, { withSteps: true, ...(limit ? { limit } : {}), ...(v ? { variant: v } : {}) })));
 
 server.registerTool('understudy_run', {
   description: 'Plan a goal and run it headless (visible when a step needs a person). Start with dryRun. Returns a question for understudy_answer, "blocked" with why, or the result.',
@@ -216,8 +223,8 @@ server.registerTool('understudy_run', {
     subGoals: z.array(z.string()).optional().describe('Skip the decompose question.'),
     dryRun: z.boolean().optional().describe('Plan only; open no browser.'),
     allowPurchases: z.boolean().optional(),
-    stopBeforeCommit: z.boolean().optional().describe('Run up to the first step that commits something real; check it, never press it.'),
-    values, headed: z.boolean().optional(),
+    stopBeforeCommit: z.boolean().optional(),
+    variant, baseUrl, values, headed: z.boolean().optional(),
   },
 }, (a) => wrap(async () => {
   const state = await start({
@@ -226,6 +233,7 @@ server.registerTool('understudy_run', {
     ...(a.dryRun ? { dryRun: true } : {}),
     ...(a.allowPurchases ? { allowPurchases: true } : {}),
     ...(a.stopBeforeCommit ? { stopBeforeCommit: true } : {}),
+    ...(a.variant ? { variant: a.variant } : {}), ...(a.baseUrl ? { baseUrl: a.baseUrl } : {}),
   });
   if (a.values) valuesByRun.set(state.runId, a.values);
   return continueRun(state, a.headed ? { headed: true } : {});
@@ -326,26 +334,34 @@ server.registerTool('understudy_record', {
 server.registerTool('understudy_save', {
   description: [
     'Keep a flow, proven by replaying it: the user\'s latest recording, a recording hash, or a Playwright script of a flow you drove.',
-    'A script is read, not run — literal page calls only: no loops, no values computed at runtime (a code from an email is a human step).',
-    'Understood: goto, click, dblclick, fill, type, press, check, uncheck, selectOption, setInputFiles, scrollIntoViewIfNeeded; getBy* locators, locator(css), frameLocator, filter({hasText}), first/last/nth;',
-    'inline expect(page | locator) checks of URL, title, visible, hidden, text, value, checked; page.waitForURL, waitForSelector, waitForResponse.',
-    'Other checks come back in droppedAssertions; calls that change the steps (evaluate, hover, route…) refuse the save.',
+    'A script is read, not run: literal page calls only, no loops or runtime values.',
+    'Understood: goto, click, fill, type, press, check, uncheck, selectOption, setInputFiles, scrollIntoViewIfNeeded; getBy*, locator(css), frameLocator, filter({hasText}), first/last/nth; inline expect() of URL, title, visible, hidden, text, value, checked; waitForURL, waitForSelector, waitForResponse, locator.waitFor().',
+    'Unkept checks come back in droppedAssertions; a call or wait it can\'t replay refuses the save.',
     'Where only a person can act: human(\'what they do\', { untilText | untilUrl | untilResponse }).',
   ].join(' '),
   inputSchema: {
     app: z.string(), name: z.string().optional().describe('What the flow does, as someone would ask for it. Needed unless flow is given.'),
     flow: z.string().optional().describe('A saved flow to prove where it stands (e.g. one kept with verify false), instead of saving a new one.'),
     add: z.array(z.object({ before: z.number().int(), step: z.record(z.string(), z.unknown()) })).optional()
-      .describe('With flow: steps to add first, each before step n. {"action":"human","value":"what they do","hints":{"untilText":"…"}}, {"action":"wait_response","value":"/api/visits","hints":{"method":"POST","status":201,"field":"commission.amount","above":0}}, {"action":"assert","role":"checkbox","name":"…","hints":{"assert":"checked"}}; also wait_url, wait_text.'),
+      .describe('With flow: steps to add, each before step n: human {value, hints:{untilText|untilUrl|untilResponse}}, wait_response {value:"/api/x", hints:{method,status,field,equals|above}}, assert {role,name,hints:{assert:"checked"}}, wait_url, wait_text.'),
     hash: z.string().optional(),
     script: z.string().optional().describe('Path to a Playwright script of a flow you drove; read passwords from process.env.'),
-    intent: z.string().optional(), slug: z.string().optional(), values,
-    verify: z.boolean().optional().describe('A flow that commits something real (a purchase, a submission) is replayed only up to that step, which is checked and never pressed. false: keep it without replaying at all; saved as unproven until a run passes.'),
+    intent: z.string().optional(), slug: z.string().optional(), values, variant,
+    promote: z.boolean().optional().describe('With flow and variant: make the variant the main flow (the branch merged).'),
+    verify: z.boolean().optional().describe('A commit step (a purchase) is replayed only up to, never pressed. false: keep it with no replay, unproven until a run passes.'),
     note: z.string().optional().describe('With verify false: why, e.g. what you checked yourself.'),
   },
 }, (a) => wrap(async () => {
   if (a.flow) {
-    const edited = a.add?.length ? await editFlow(a.app, a.flow, a.add) : undefined;
+    if (a.promote) {
+      if (!a.variant) throw new Error('promote needs the variant to make the main flow');
+      const p = await promoteVariant(a.app, a.flow, a.variant);
+      return {
+        ...p,
+        ...(p.staleSegments.length ? { note: `segments cut from the old main flow still hold its old steps: ${p.staleSegments.join(', ')} — distill '${p.flow}' again (ask the user first)` } : {}),
+      };
+    }
+    const edited = a.add?.length ? await editFlow(a.app, a.flow, a.add, a.variant) : undefined;
     if (edited && a.verify === false) return { flow: edited.slug, steps: edited.steps.length, unproven: edited.unprovenBecause };
     return { ...(edited ? { added: a.add!.length } : {}), ...(await proveSaved(a.app, a.flow, a)) };
   }
@@ -378,6 +394,7 @@ server.registerTool('understudy_save', {
       title: name, madeBy,
       ...(a.verify === false ? { verify: false, unproven: a.note ? `saved by an agent without a replay: ${a.note}` : 'saved by an agent without a replay' } : {}),
       ...(a.values ? { values: a.values } : {}), ...(a.intent ? { intent: a.intent } : {}), ...(a.slug ? { slug: a.slug } : {}),
+      ...(a.variant ? { variant: a.variant } : {}),
     });
   } catch (e) {
     // The recording is kept; saving it again by hash needs nothing re-recorded.
@@ -420,8 +437,8 @@ function savedReport(app: string, rec: RawRecording, out: SaveOutcome, extra: { 
 }
 
 /** understudy_save with `flow`: prove a saved flow — up to its commit, if it has one. Records the run. */
-async function proveSaved(app: string, slug: string, a: { values?: Record<string, string> | undefined }) {
-  const out = await proveFlow(app, slug, a.values ? { values: a.values } : {});
+async function proveSaved(app: string, slug: string, a: { values?: Record<string, string> | undefined; variant?: string | undefined }) {
+  const out = await proveFlow(app, slug, { ...(a.values ? { values: a.values } : {}), ...(a.variant ? { variant: a.variant } : {}) });
   const r = out.result;
   return {
     flow: out.flow.slug, passed: r.ok, newlyProven: out.newlyProven,
@@ -464,7 +481,7 @@ function provenUpTo(flow: Flow) {
 
 server.registerTool('understudy_session', {
   description: [
-    'Explore an app in a browser Understudy drives, and keep what worked as a flow, instead of writing throwaway scripts.',
+    'Explore an app in a browser Understudy drives, and keep what worked as a flow.',
     'do: start {app, url} or {app, flow, upTo} (runs a saved flow first; to repair one, it stops where it fails), step {step}, look {within?}, save {name, keep?}, close.',
     'A step is a stored step, e.g. {"action":"click","role":"button","name":"Next"}; a password is valueRef "SECRET.password".',
     'step returns what changed; look, the page\'s controls (no field values). save proves the kept steps in a fresh browser, up to a commit. A commit step needs allowPurchases.',
@@ -474,7 +491,7 @@ server.registerTool('understudy_session', {
     session: z.string().optional(), app: z.string().optional(),
     url: z.string().optional(), flow: z.string().optional(),
     upTo: z.number().int().min(0).optional(),
-    headed: z.boolean().optional(), allowPurchases: z.boolean().optional(),
+    headed: z.boolean().optional(), allowPurchases: z.boolean().optional(), variant, baseUrl: z.string().optional(),
     values: z.record(z.string(), z.string()).optional().describe('Login values, as for run.'),
     step: z.record(z.string(), z.unknown()).optional(),
     within: z.string().optional(), name: z.string().optional(),
@@ -490,11 +507,12 @@ server.registerTool('understudy_session', {
     case 'start':
       return startSession(defined({
         app: need(a.app, 'app'), url: a.url, flow: a.flow, upTo: a.upTo, headed: a.headed, values: a.values, allowPurchases: a.allowPurchases,
+        variant: a.variant, baseUrl: a.baseUrl,
       }));
     case 'step': return sessionStep(need(a.session, 'session'), need(a.step, 'step'));
     case 'look': return sessionLook(need(a.session, 'session'), a.within);
     case 'save': {
-      const { recording: rec, out } = await saveSession(need(a.session, 'session'), defined({ name: need(a.name, 'name'), keep: a.keep, intent: a.intent, slug: a.slug }));
+      const { recording: rec, out } = await saveSession(need(a.session, 'session'), defined({ name: need(a.name, 'name'), keep: a.keep, intent: a.intent, slug: a.slug, variant: a.variant }));
       return savedReport(rec.appSlug, rec, out, { madeBy: 'agent' });
     }
     case 'close': return closeSession(need(a.session, 'session'));
@@ -502,11 +520,11 @@ server.registerTool('understudy_session', {
 }));
 
 server.registerTool('understudy_app', {
-  description: 'An app\'s settings. placeholders ["email"] keeps email addresses out of memory: they become placeholders, and the values move to the user\'s env file. timeoutMs: how long a step may wait (default 10000).',
+  description: 'An app\'s settings. placeholders ["email"] keeps email addresses out of memory: they become placeholders, and the values move to the user\'s env file.',
   inputSchema: {
     app: z.string(),
     placeholders: z.array(z.enum(['email'])).optional().describe('[] turns it off for new flows.'),
-    timeoutMs: z.number().int().nullable().optional().describe('null: back to the default.'),
+    timeoutMs: z.number().int().nullable().optional(),
   },
 }, ({ app, placeholders, timeoutMs }) => wrap(async () => {
   const set = timeoutMs !== undefined ? await setAppTimeout(app, timeoutMs) : undefined;

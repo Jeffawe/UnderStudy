@@ -66,7 +66,9 @@ export async function collections() {
 /** Ordinary indexes: the lookups every command does. */
 const INDEXES: Record<string, { key: Document; unique?: boolean }[]> = {
   apps: [{ key: { slug: 1 }, unique: true }],
-  flows: [{ key: { app: 1, slug: 1 }, unique: true }],
+  // A variant is its own flow under the same name. A main flow has no `variant`,
+  // which the index treats as null: one main flow per name, and one per variant.
+  flows: [{ key: { app: 1, slug: 1, variant: 1 }, unique: true }],
   pages: [{ key: { app: 1, sig: 1 }, unique: true }],
   notes: [{ key: { app: 1, kind: 1 } }],
   findings: [{ key: { app: 1, fingerprint: 1 }, unique: true }, { key: { app: 1, status: 1 } }],
@@ -138,6 +140,12 @@ export async function ensureSchema(): Promise<void> {
   const d = await connect();
   const dims = await checkEmbedder();
   const existing = new Set((await d.listCollections({}, { nameOnly: true }).toArray()).map((c) => c.name));
+
+  // Before variants, a name was unique per app on its own; that index would
+  // refuse a variant of an existing flow.
+  if (existing.has('flows') && await d.collection('flows').indexExists('app_1_slug_1')) {
+    await d.collection('flows').dropIndex('app_1_slug_1');
+  }
 
   for (const [name, indexes] of Object.entries(INDEXES)) {
     // A search index can only be created on a collection that exists.

@@ -12,6 +12,18 @@ What changed in each release of `@jeffawe/understudy`. Newest first.
   with no field values. `save` keeps the steps that worked, proven by a
   replay in a fresh browser. Starting along a saved flow (`flow`, `upTo`)
   stops at the step that fails, which is how a stale flow gets repaired.
+- **Branch variants.** Pass `variant` (e.g. a branch name) to recall, run,
+  save and sessions. A variant gets its own copy of the flows it changes,
+  beside the main ones, and uses the main flow wherever it has no copy.
+  Saving to a variant never touches the main flow, and its run history is
+  its own. `promote` (`understudy_save { flow, variant, promote: true }`,
+  `understudy promote`) makes a variant the main flow once the branch merges,
+  and `drop` (`understudy_save { flow, variant, drop: true }`,
+  `understudy drop`) deletes a copy so the variant uses the main flow again.
+  Recall and `understudy flows` show how a variant's steps differ from the
+  main flow's.
+  `baseUrl` / `--base-url` runs flows against the app at another address,
+  such as a preview deploy.
 - **Run up to the commit.** `understudy_run { stopBeforeCommit: true }` and
   `--until-commit` run a flow or plan that would buy or book something, up to
   that step. The step's control is checked, and never pressed.

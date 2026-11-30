@@ -24,7 +24,8 @@ import { vocabulary } from '../memory/vocabulary.js';
 import { destructiveControls } from '../memory/notes.js';
 import { commitSteps } from '../flows/destructive.js';
 import { resolveSeam, acceptSeamAnswer } from './seams.js';
-import type { RawRecording } from '../core/recording.js';
+import { rebase, type RawRecording } from '../core/recording.js';
+import { checkVariant, pickVariant, resolveFlow } from '../flows/variants.js';
 import { execute, type ExecuteOptions } from '../flows/execute.js';
 import { recordRun } from '../flows/runs.js';
 import { proveByRun } from '../flows/save.js';
@@ -41,6 +42,10 @@ export interface PlanRequest {
    * control is checked and never pressed — the whole form, without the booking.
    */
   stopBeforeCommit?: boolean;
+  /** Use this variant's copy of each flow, where it has one (flows/variants.ts). */
+  variant?: string;
+  /** Run the app at this address — a branch's preview deploy — instead of the one the flows were saved on. */
+  baseUrl?: string;
 }
 
 export type PlanState =
@@ -93,14 +98,17 @@ const SEAM_HOW = [
 export async function start(req: PlanRequest): Promise<PlanState> {
   const { runs } = await collections();
   const now = new Date();
+  const variant = checkVariant(req.variant);
+  if (req.baseUrl !== undefined && !/^https?:\/\/[^/]/.test(req.baseUrl)) throw new Error(`baseUrl must be an http(s) address, not "${req.baseUrl}"`);
   const run: Run = {
-    app: req.app, goal: req.goal, mode: 'run', status: 'waiting', plan: [], steps: [], sigSequence: [],
+    app: req.app, goal: req.goal, mode: 'run', status: 'waiting', ...(variant ? { variant } : {}), plan: [], steps: [], sigSequence: [],
     events: [], findings: [], durationMs: 0, startedAt: now,
     planning: {
       ...(req.subGoals?.length ? { subGoals: req.subGoals } : {}),
       ...(req.dryRun ? { dryRun: true } : {}),
       ...(req.allowPurchases ? { allowPurchases: true } : {}),
       ...(req.stopBeforeCommit ? { stopBeforeCommit: true } : {}),
+      ...(req.baseUrl ? { baseUrl: req.baseUrl } : {}),
     },
   };
   const { insertedId } = await runs.insertOne(run);
@@ -128,7 +136,7 @@ export async function answer(runId: string, reply: unknown): Promise<PlanState> 
     if (r?.holds === true) {
       planning.states = { ...planning.states, [state]: { holds: true } };
     } else if (typeof r?.use === 'string') {
-      if (!(await flows.findOne({ app: run.app, slug: r.use, establishes: state }))) {
+      if (!(await resolveFlow(run.app, r.use, run.variant))?.establishes?.includes(state)) {
         throw new Error(`"${r.use}" isn't a flow that establishes "${state}" — pick one from establishedBy, or answer { "holds": true }`);
       }
       planning.states = { ...planning.states, [state]: { use: r.use } };
@@ -138,8 +146,8 @@ export async function answer(runId: string, reply: unknown): Promise<PlanState> 
   } else if (q.kind === 'seam') {
     const i = q.before!;
     const [from, to] = await Promise.all([
-      flows.findOne({ app: run.app, slug: planning.bound![i - 1]! }),
-      flows.findOne({ app: run.app, slug: planning.bound![i]! }),
+      resolveFlow(run.app, planning.bound![i - 1]!, run.variant),
+      resolveFlow(run.app, planning.bound![i]!, run.variant),
     ]);
     const accepted = await acceptSeamAnswer(run.app, from!, to!, reply);
     if ('problems' in accepted) throw new Error(accepted.problems.join('; '));
@@ -188,7 +196,7 @@ async function advance(run: Run): Promise<PlanState> {
   if (!planning.bound) {
     const bound: string[] = [];
     for (const sub of planning.subGoals) {
-      const r = await recall(run.app, sub);
+      const r = await recall(run.app, sub, run.variant ? { variant: run.variant } : {});
       if (r.verdict !== 'known' || !r.best) {
         const close = r.flows.slice(0, 3).map((f: FlowMatch) => ({ slug: f.slug, title: f.title, score: Number(f.score.toFixed(3)) }));
         return block(run, `no flow clearly does "${sub}" (${r.why}) — rephrase it in the app's words, or record it`, { subGoal: sub, closest: close });
@@ -200,7 +208,7 @@ async function advance(run: Run): Promise<PlanState> {
   }
 
   const load = async () => {
-    const found = await Promise.all(planning.bound!.map((slug) => flows.findOne({ app: run.app, slug })));
+    const found = await Promise.all(planning.bound!.map((slug) => resolveFlow(run.app, slug, run.variant)));
     return found.some((f) => !f) ? undefined : (found as Flow[]);
   };
   let chain = await load();
@@ -221,9 +229,9 @@ async function advance(run: Run): Promise<PlanState> {
       if (!chain) return block(run, `"${chosen.use}" no longer exists — plan again`);
       continue;
     }
-    const makers = await flows
-      .find({ app: run.app, establishes: need.state }, { projection: { slug: 1, title: 1, destructive: 1, proven: 1 } })
-      .toArray();
+    const makers = pickVariant(await flows
+      .find({ app: run.app, establishes: need.state }, { projection: { slug: 1, variant: 1, title: 1, destructive: 1, proven: 1 } })
+      .toArray(), run.variant);
     return ask(run, {
       kind: 'state', state: need.state, neededBy: need.neededBy,
       establishedBy: makers.map((f) => ({ slug: f.slug, title: f.title, ...(f.destructive ? { destructive: true } : {}), ...(f.proven === false ? { unproven: true } : {}) })),
@@ -280,7 +288,7 @@ export async function recordingForPlan(runId: string): Promise<{ run: Run; recor
   const { runs, flows } = await collections();
   const run = await runs.findOne({ _id: new ObjectId(runId) });
   if (!run || run.status !== 'planned') throw new Error(`run ${runId} isn't planned (it is ${run?.status ?? 'missing'})`);
-  const chain = (await Promise.all(run.plan.map((slug) => flows.findOne({ app: run.app, slug })))) as Flow[];
+  const chain = (await Promise.all(run.plan.map((slug) => resolveFlow(run.app, slug, run.variant)))) as Flow[];
   const first = chain[0]!;
 
   const steps: Step[] = [];
@@ -295,7 +303,7 @@ export async function recordingForPlan(runId: string): Promise<{ run: Run; recor
     steps.push(...flow.steps);
   });
 
-  const recording: RawRecording = {
+  const built: RawRecording = {
     version: 1, source: 'import', origin: `plan:${run.plan.join('+')}`, appSlug: run.app,
     startUrl: first.startUrl, createdAt: new Date().toISOString(), hash: `plan-${runId}`,
     ...(first.requiresSession
@@ -303,6 +311,7 @@ export async function recordingForPlan(runId: string): Promise<{ run: Run; recor
       : {}),
     events: steps.map((s, seq) => ({ ...s, seq, ts: seq })),
   };
+  const recording = run.planning?.baseUrl ? rebase(built, run.planning.baseUrl) : built;
   return { run, recording, steps, starts, unproven: chain.some((f) => f.proven === false) };
 }
 
@@ -321,13 +330,13 @@ export async function runPlan(runId: string, opts: Pick<ExecuteOptions, 'values'
     ...opts, useLessons: true, ...(commit ? { stopBefore: recording.events[commit.index]!.seq } : {}),
   });
   const recorded = await recordRun({
-    app: run.app, flow: run.plan.join('+'), plan: run.plan, goal: run.goal, mode: 'run',
+    app: run.app, flow: run.plan.join('+'), plan: run.plan, goal: run.goal, mode: 'run', ...(run.variant ? { variant: run.variant } : {}),
     result: executed.result, steps, runId: run._id!, starts, ...(unproven ? { unproven: true } : {}),
   });
   // Each unproven flow in a plan that passed is proven now.
   const nowProven: string[] = [];
   for (const [i, slug] of run.plan.entries()) {
-    if (await proveByRun(run.app, slug, executed.result, starts[i])) nowProven.push(slug);
+    if (await proveByRun(run.app, slug, executed.result, starts[i], run.variant)) nowProven.push(slug);
   }
   return { executed, recorded, plan: run.plan, nowProven, ...(commit ? { commit } : {}) };
 }

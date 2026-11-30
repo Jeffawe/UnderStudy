@@ -399,3 +399,25 @@ export const humanUntil = (event: Pick<RawEvent, 'hints'>): HumanUntil | undefin
     : raw && typeof raw === 'object' ? responseCheckOf((raw as { url?: unknown }).url, raw as Record<string, unknown>) : undefined;
   return url || text || response ? { ...(url ? { url } : {}), ...(text ? { text } : {}), ...(response ? { response } : {}) } : undefined;
 };
+
+/**
+ * The same recording, against the app at another address: a branch's preview
+ * deploy, staging. Every address on the recording's own origin moves to
+ * `baseUrl`'s; anything elsewhere (a payment provider, a sign-in service) stays.
+ * Page fingerprints use the path only, so they still compare.
+ */
+export function rebase(recording: RawRecording, baseUrl: string): RawRecording {
+  const from = new URL(recording.startUrl).origin;
+  const to = new URL(baseUrl).origin;
+  if (from === to) return recording;
+  const move = (u: string | undefined) => (u && u.startsWith(from) && (u.length === from.length || '/?#'.includes(u[from.length]!)) ? to + u.slice(from.length) : u);
+  return {
+    ...recording,
+    startUrl: move(recording.startUrl)!,
+    events: recording.events.map((e) => ({
+      ...e,
+      url: move(e.url)!,
+      ...(e.value !== undefined && ['goto', 'wait_url'].includes(e.action) ? { value: move(e.value)! } : {}),
+    })),
+  };
+}

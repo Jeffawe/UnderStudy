@@ -29,7 +29,7 @@
 import { randomBytes } from 'node:crypto';
 import { openLease, type BrowserLease } from '../core/browser.js';
 import { Stepper, describeLocator, type StepOutcome } from '../core/replay.js';
-import { buildRecording, redactValue, valueRefsOf, type RawEvent, type RawRecording, type RecordedAction } from '../core/recording.js';
+import { buildRecording, rebase, redactValue, valueRefsOf, type RawEvent, type RawRecording, type RecordedAction } from '../core/recording.js';
 import { outlineOf, diffOutline, describeControl, type Control, type OutlineDiff } from '../core/outline.js';
 import { collections } from '../store/db.js';
 import { valuesFromEnv, valueEnvNames, reloadEnvFiles } from '../store/settings.js';
@@ -39,6 +39,7 @@ import { destructiveReason } from './destructive.js';
 import { recordingFrom, proveAndSave, type SaveOutcome } from './save.js';
 import { restoreSession } from './execute.js';
 import { saveRecording } from '../core/recording-store.js';
+import { checkVariant, resolveFlow } from './variants.js';
 import type { Step } from '../store/types.js';
 
 /** A session nobody has used for this long is closed. */
@@ -75,6 +76,8 @@ interface Session {
   allowPurchases: boolean;
   /** Started from a flow that begins signed in: so does what's saved. */
   entry?: RawRecording['entry'];
+  /** Started with a variant: what's saved goes to that variant's copy, unless save says otherwise. */
+  variant?: string;
   /** The outline after the last step, to diff the next one against. */
   outline: Control[];
   timer?: ReturnType<typeof setTimeout>;
@@ -143,12 +146,18 @@ export interface StartOptions {
   values?: Record<string, string>;
   /** Let a step that commits something real (pay, book, delete) run. */
   allowPurchases?: boolean;
+  /** Use this variant's copy of the flow, if it has one — and save to it. */
+  variant?: string;
+  /** With flow: run it against the app at this address (a branch's preview deploy). */
+  baseUrl?: string;
 }
 
 export async function startSession(opts: StartOptions) {
   if (!opts.url === !opts.flow) throw new Error('start needs a url, or a flow to start along — one of them');
   if (sessions.size >= MAX_SESSIONS) throw new Error(`${MAX_SESSIONS} sessions are open already — close one first`);
   const app = opts.app;
+  const variant = checkVariant(opts.variant);
+  if (opts.baseUrl !== undefined && !/^https?:\/\/[^/]/.test(opts.baseUrl)) throw new Error(`baseUrl must be an http(s) address, not "${opts.baseUrl}"`);
 
   let fromFlow: RawEvent[] = [];
   let entry: RawRecording['entry'];
@@ -156,14 +165,14 @@ export async function startSession(opts: StartOptions) {
   const values = { ...(opts.values ?? {}) };
   let storageState;
   if (opts.flow) {
-    const { flows } = await collections();
-    const flow = await flows.findOne({ app, slug: opts.flow });
+    const flow = await resolveFlow(app, opts.flow, variant);
     if (!flow) throw new Error(`no flow '${opts.flow}' for app '${app}'`);
-    const rec = recordingFrom(flow);
+    const saved = recordingFrom(flow);
+    const rec = opts.baseUrl ? rebase(saved, opts.baseUrl) : saved;
     const upTo = opts.upTo ?? rec.events.length;
     if (!Number.isInteger(upTo) || upTo < 0 || upTo > rec.events.length) throw new Error(`upTo must be 0 to ${rec.events.length}, the flow's step count`);
     fromFlow = rec.events.slice(0, upTo);
-    startUrl = flow.startUrl;
+    startUrl = rec.startUrl;
     if (flow.requiresSession) entry = { requiresSession: true, ...(flow.session ? { session: flow.session } : {}) };
     const refs = valueRefsOf(fromFlow);
     const found = valuesFor({ app, values }, refs);
@@ -184,7 +193,7 @@ export async function startSession(opts: StartOptions) {
   }, [], () => false);
   const s: Session = {
     id: randomBytes(4).toString('hex'), app, lease, stepper, tried: [], startUrl, values,
-    allowPurchases: Boolean(opts.allowPurchases), outline: [], ...(entry ? { entry } : {}),
+    allowPurchases: Boolean(opts.allowPurchases), outline: [], ...(entry ? { entry } : {}), ...(variant ? { variant } : {}),
   };
   sessions.set(s.id, s);
   touch(s);
@@ -310,6 +319,8 @@ export interface SaveFromSession {
   keep?: number[];
   intent?: string;
   slug?: string;
+  /** Save as this variant's copy. Default: the variant the session started with, if any. */
+  variant?: string;
 }
 
 /**
@@ -339,8 +350,9 @@ export async function saveSession(id: string, opts: SaveFromSession): Promise<{ 
   );
   await saveRecording(recording);
   const refs = valueRefsOf(events);
+  const variant = checkVariant(opts.variant) ?? s.variant;
   const out = await proveAndSave(recording, {
-    title: opts.name, madeBy: 'agent', values: valuesFor(s, refs),
+    title: opts.name, madeBy: 'agent', values: valuesFor(s, refs), ...(variant ? { variant } : {}),
     ...(opts.intent ? { intent: opts.intent } : {}), ...(opts.slug ? { slug: opts.slug } : {}),
   });
   return { recording, out };

@@ -10,6 +10,7 @@
  * unproven ones are refused), so its steps and the page each one reached are on record.
  */
 
+import { MAIN } from './variants.js';
 import { buildDistillRequest, validateDistilled, type Distilled, type DistillRequest } from '../core/distill.js';
 import type { ReplayResult } from '../core/replay.js';
 import { collections, ensureSchema } from '../store/db.js';
@@ -22,8 +23,13 @@ import { recordingFrom } from './save.js';
 
 async function loadFlow(app: string, slug: string): Promise<Flow> {
   const { flows } = await collections();
-  const flow = await flows.findOne({ app, slug });
-  if (!flow) throw new Error(`no flow '${slug}' for app '${app}'`);
+  const flow = await flows.findOne({ app, slug, ...MAIN });
+  if (!flow) {
+    const copy = await flows.findOne({ app, slug }, { projection: { variant: 1 } });
+    throw new Error(copy?.variant
+      ? `'${slug}' exists only as variant "${copy.variant}" — segments are cut from main flows; promote it first (understudy_save { flow, variant, promote: true })`
+      : `no flow '${slug}' for app '${app}'`);
+  }
   if (flow.kind !== 'recording') throw new Error(`'${slug}' is a segment — distill the recording it came from (${flow.from?.flow})`);
   // Distilling trusts every step to have passed; an unproven one may not have,
   // and its segments would carry the bad step into other plans.
@@ -64,7 +70,7 @@ export async function saveDistilled(app: string, slug: string, answer: unknown):
   const vectors = embedderConfig() ? await embed([parentText, ...segmentDocs.map((s) => s.searchText)], 'document') : [];
 
   await c.flows.updateOne(
-    { app, slug },
+    { app, slug, ...MAIN },
     {
       $set: {
         intent: d.intent, outcome: d.outcome, preconditions: d.preconditions as Precondition[],
@@ -79,13 +85,13 @@ export async function saveDistilled(app: string, slug: string, answer: unknown):
   for (const [i, seg] of segmentDocs.entries()) {
     // Reusing an existing slug REPLACES that segment: segments belong to the
     // app, so the same block from a new recording merges instead of competing.
-    const existed = await c.flows.findOne({ app, slug: seg.slug }, { projection: { kind: 1 } });
+    const existed = await c.flows.findOne({ app, slug: seg.slug, ...MAIN }, { projection: { kind: 1 } });
     if (existed && existed.kind !== 'segment') throw new Error(`"${seg.slug}" is already a recorded flow's slug — pick another for the segment`);
     const unset: Record<string, ''> = {};
     if (!vectors[i + 1]) unset.embedding = '';
     if (!seg.destructiveBecause) unset.destructiveBecause = '';
     await c.flows.updateOne(
-      { app, slug: seg.slug },
+      { app, slug: seg.slug, ...MAIN },
       { $set: { ...seg, ...(vectors[i + 1] ? { embedding: vectors[i + 1]! } : {}), updatedAt: now }, $setOnInsert: { createdAt: now }, ...(Object.keys(unset).length ? { $unset: unset } : {}) },
       { upsert: true },
     );

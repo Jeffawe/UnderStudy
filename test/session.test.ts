@@ -137,3 +137,21 @@ test('start along a saved flow: its steps run first — and where one fails, tha
 
   await assert.rejects(step('nope', { action: 'click', name: 'x' }), /no session nope/);
 });
+
+test('a session started with a variant saves to that variant, and the main flow stays as it was', { timeout: 120_000 }, async () => {
+  const { flows } = await collections();
+  const mainBefore = await flows.findOne({ app: 'shop', slug: 'answer-the-intake', variant: { $exists: false } });
+  const s = await startSession({ app: 'shop', flow: 'answer-the-intake', upTo: 5, values, variant: 'pr-7' });
+  try {
+    assert.equal(s.stoppedAt, undefined);
+    assert.equal((await step(s.session, { action: 'check', role: 'radio', name: 'No' })).ok, true);
+    const { out } = await saveSession(s.session, { name: 'Answer the intake' });
+    assert.equal(out.saved, true);
+    if (out.saved) assert.equal(out.flow.variant, 'pr-7');
+  } finally {
+    await closeSession(s.session);
+  }
+  const mainAfter = await flows.findOne({ app: 'shop', slug: 'answer-the-intake', variant: { $exists: false } });
+  assert.deepEqual(mainAfter!.steps, mainBefore!.steps, 'the main flow is untouched');
+  assert.equal((await flows.findOne({ app: 'shop', slug: 'answer-the-intake', variant: 'pr-7' }))!.steps[5]!.name, 'No');
+});

@@ -16,6 +16,7 @@ import { collections } from '../store/db.js';
 import { compareToHistory, driftFinding, type Drift } from './drift.js';
 import { extractFindings, saveFindings, type FindingDraft } from './findings.js';
 import { stepFingerprint } from '../core/fingerprint.js';
+import { resolveFlow, runsOf } from './variants.js';
 
 /** `/inventory.html#bf3dd322` → `/inventory.html` */
 const pageOf = (sig: string) => sig.slice(0, sig.lastIndexOf('#')) || sig;
@@ -39,6 +40,8 @@ export async function recordRun(opts: {
   steps: Step[];
   /** 'replay' when a flow was named; 'run' when it was found from a goal. */
   mode?: 'replay' | 'run';
+  /** Run with this variant's flows. Its history is compared with its own runs only. */
+  variant?: string;
   /** What was asked for. Defaults to the flow's slug. */
   goal?: string;
   /** The flows run, in order, when it was more than one. Defaults to [flow]. */
@@ -63,7 +66,7 @@ export async function recordRun(opts: {
   // 1. Drift, against the most recent passed runs of this flow — however it
   // was started, it walked the same steps.
   const history = await c.runs
-    .find({ app, plan, mode: { $in: ['replay', 'run'] }, status: 'passed', stoppedBefore: { $exists: false }, accepted: { $ne: false }, ...(opts.runId ? { _id: { $ne: opts.runId } } : {}) }, { projection: { sigSequence: 1 } })
+    .find({ app, plan, ...runsOf(opts.variant), mode: { $in: ['replay', 'run'] }, status: 'passed', stoppedBefore: { $exists: false }, accepted: { $ne: false }, ...(opts.runId ? { _id: { $ne: opts.runId } } : {}) }, { projection: { sigSequence: 1 } })
     .sort({ startedAt: -1 })
     .limit(LOOKBACK)
     .toArray();
@@ -112,6 +115,7 @@ export async function recordRun(opts: {
     app,
     goal: opts.goal ?? flow,
     mode: opts.mode ?? 'replay',
+    ...(opts.variant ? { variant: opts.variant } : {}),
     status: result.ok ? 'passed' : 'failed',
     plan,
     steps: result.steps.map((s) => {
@@ -158,7 +162,7 @@ export async function acceptPaths(app: string, fingerprints: string[]): Promise<
   const newest = pending.at(-1)!;
   const updated: string[] = [];
   for (const [i, slug] of newest.plan.entries()) {
-    const flow = await c.flows.findOne({ app, slug });
+    const flow = await resolveFlow(app, slug, newest.variant);
     if (!flow) continue;
     const start = newest.starts?.[i] ?? 0;
     const sigAt = new Map(newest.steps.filter((s) => s.sig).map((s) => [s.seq - start, s.sig!]));

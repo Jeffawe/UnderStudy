@@ -76,6 +76,12 @@ export interface Flow {
   _id?: ObjectId;
   app: string;
   slug: string;
+  /**
+   * Set on a copy of a flow made for one version of the app — a branch, a
+   * preview deploy — so testing it never replaces the main flow. Absent on the
+   * main flow, never null. See flows/variants.ts.
+   */
+  variant?: string;
   title: string;
   /** What the flow is FOR, phrased the way someone would ask for it. */
   intent: string;
@@ -232,6 +238,8 @@ export interface Run {
    * attributed: an agent reached the goal by other means and reported it.
    */
   mode: 'run' | 'replay' | 'attributed';
+  /** Run with this variant's flows, where it has them. Its history is its own. */
+  variant?: string;
   /**
    * The run stopped, as asked, before this step — the flow's commit — rather
    * than doing it. Its path is partial, so it is never drift history.
@@ -280,6 +288,8 @@ export interface Run {
     allowPurchases?: boolean;
     /** Run up to the first commit step, check its control, and stop there. */
     stopBeforeCommit?: boolean;
+    /** Run the app at this address instead of the one the flows were saved on. */
+    baseUrl?: string;
   };
   startedAt: Date;
   endedAt?: Date;

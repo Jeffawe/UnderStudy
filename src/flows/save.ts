@@ -9,6 +9,7 @@
  * Saving the same name again replaces the flow — re-record, re-save, done.
  */
 
+import { checkVariant, flowKey, MAIN, resolveFlow } from './variants.js';
 import type { RawRecording } from '../core/recording.js';
 import type { ReplayResult } from '../core/replay.js';
 import type { Flow, Step } from '../store/types.js';
@@ -75,6 +76,8 @@ export function recordingFrom(flow: Flow): RawRecording {
 
 export interface SaveOptions {
   title: string;
+  /** Save it as this variant's copy, beside the main flow (flows/variants.ts). */
+  variant?: string;
   /** Defaults to slugify(title). */
   slug?: string;
   /** What the flow is for, if different from the title. */
@@ -91,6 +94,8 @@ export async function saveFlow(recording: RawRecording, result: ReplayResult, op
   const app = recording.appSlug;
   const slug = opts.slug ?? slugify(opts.title);
   if (!slug) throw new Error(`can't make a flow name from "${opts.title}" — pass --slug`);
+  const variant = checkVariant(opts.variant);
+  const key = flowKey(app, slug, variant);
 
   const steps = stepsFrom(recording, result);
   const why = flowDestructiveReason(steps);
@@ -103,6 +108,7 @@ export async function saveFlow(recording: RawRecording, result: ReplayResult, op
   const flow: Omit<Flow, '_id' | 'createdAt'> = {
     app,
     slug,
+    ...(variant ? { variant } : {}),
     title: opts.title,
     intent,
     kind: 'recording',
@@ -137,7 +143,7 @@ export async function saveFlow(recording: RawRecording, result: ReplayResult, op
   if (upTo === undefined || opts.unproven) unset.provenUpTo = '';
   if (upTo !== undefined) unset.endState = '';
   await flows.updateOne(
-    { app, slug },
+    key,
     { $set: flow, $setOnInsert: { createdAt: now }, ...(Object.keys(unset).length ? { $unset: unset } : {}) },
     { upsert: true },
   );
@@ -149,7 +155,7 @@ export async function saveFlow(recording: RawRecording, result: ReplayResult, op
     { upsert: true },
   );
 
-  return (await flows.findOne({ app, slug }))!;
+  return (await flows.findOne(key))!;
 }
 
 export interface ProveAndSave extends SaveOptions {
@@ -212,7 +218,7 @@ export async function proveAndSave(recording: RawRecording, opts: ProveAndSave):
   }
   const saved = await saveFlow(proven.recording, proven.result, { ...opts, ...(unproven ? { unproven } : {}) });
   const { flow, placeholders } = await withPlaceholders(saved);
-  const run = await recordRun({ app: flow.app, flow: flow.slug, result: proven.result, steps: flow.steps, ...(flow.proven === false ? { unproven: true } : {}) });
+  const run = await recordRun({ app: flow.app, flow: flow.slug, result: proven.result, steps: flow.steps, ...(flow.variant ? { variant: flow.variant } : {}), ...(flow.proven === false ? { unproven: true } : {}) });
   return { saved: true, verified: proven.result.ok, proven, flow, run, placeholders };
 }
 
@@ -244,11 +250,13 @@ async function firstStop(app: string, steps: Step[]): Promise<CommitStep | undef
  * A run that stopped before the flow's commit step proves it that far
  * (`provenUpTo`); a full run that passes proves the rest, and clears it.
  */
-export async function proveByRun(app: string, slug: string, result: ReplayResult, offset = 0): Promise<boolean> {
+export async function proveByRun(app: string, slug: string, result: ReplayResult, offset = 0, variant?: string): Promise<boolean> {
   if (!result.ok) return false;
   const { flows } = await collections();
-  const flow = await flows.findOne({ app, slug, $or: [{ proven: false }, { provenUpTo: { $exists: true } }] });
-  if (!flow) return false;
+  // The flow the run used: the variant's copy if it has one, else the main flow.
+  const ran = await resolveFlow(app, slug, variant);
+  if (!ran || (ran.proven !== false && ran.provenUpTo === undefined)) return false;
+  const flow = ran;
 
   const stopped = result.stoppedBefore === undefined ? undefined : result.stoppedBefore - offset;
   // Stopped before this flow began: none of it ran.
@@ -290,22 +298,23 @@ export interface ProvedFlow extends Executed {
  * is replayed up to it, and the commit's control is checked but never pressed;
  * any other flow is simply run. Either way the run is recorded.
  */
-export async function proveFlow(app: string, slug: string, opts: { values?: Record<string, string>; headed?: boolean } = {}): Promise<ProvedFlow> {
+export async function proveFlow(app: string, slug: string, opts: { values?: Record<string, string>; headed?: boolean; variant?: string } = {}): Promise<ProvedFlow> {
   const { flows } = await collections();
-  const flow = await flows.findOne({ app, slug });
-  if (!flow) throw new Error(`no flow '${slug}' for app '${app}'`);
+  const { variant, ...run } = opts;
+  const flow = await flows.findOne(flowKey(app, slug, checkVariant(variant)));
+  if (!flow) throw new Error(`no flow '${slug}'${variant ? ` (variant "${variant}")` : ''} for app '${app}'`);
   const commit = await firstStop(app, flow.steps);
   const recording = recordingFrom(flow);
   const executed = await execute(recording, {
-    ...opts, useLessons: true,
+    ...run, useLessons: true,
     ...(commit ? { stopBefore: recording.events[commit.index]!.seq } : {}),
   });
-  const run = await recordRun({
+  const recorded = await recordRun({
     app, flow: slug, result: executed.result, steps: flow.steps, mode: 'replay',
-    ...(flow.proven === false ? { unproven: true } : {}),
+    ...(flow.variant ? { variant: flow.variant } : {}), ...(flow.proven === false ? { unproven: true } : {}),
   });
-  const newlyProven = await proveByRun(app, slug, executed.result);
-  return { ...executed, flow: (await flows.findOne({ _id: flow._id! }))!, ...(commit ? { commit } : {}), run, newlyProven };
+  const newlyProven = await proveByRun(app, slug, executed.result, 0, flow.variant);
+  return { ...executed, flow: (await flows.findOne({ _id: flow._id! }))!, ...(commit ? { commit } : {}), run: recorded, newlyProven };
 }
 
 /**
@@ -375,10 +384,10 @@ export function checkAdditions(flow: Pick<Flow, 'steps' | 'startUrl'>, adds: Ste
  * Add steps to a saved flow. It is unproven afterwards — a run that passes
  * proves it again — and segments cut from it keep pointing at the same steps.
  */
-export async function editFlow(app: string, slug: string, adds: StepToAdd[]): Promise<Flow> {
+export async function editFlow(app: string, slug: string, adds: StepToAdd[], variant?: string): Promise<Flow> {
   const { flows } = await collections();
-  const flow = await flows.findOne({ app, slug });
-  if (!flow) throw new Error(`no flow '${slug}' for app '${app}'`);
+  const flow = await flows.findOne(flowKey(app, slug, checkVariant(variant)));
+  if (!flow) throw new Error(`no flow '${slug}'${variant ? ` (variant "${variant}")` : ''} for app '${app}'`);
   if (flow.kind !== 'recording') throw new Error(`'${slug}' is a segment — add the steps to the flow it was cut from (${flow.from?.flow})`);
   if (!adds.length) throw new Error('nothing to add');
   const { steps: inserts, problems } = checkAdditions(flow, adds);
@@ -400,7 +409,9 @@ export async function editFlow(app: string, slug: string, adds: StepToAdd[]): Pr
 
   // A segment AFTER an insertion moves along; one an insertion lands INSIDE
   // gets the step too, and must be proven again like its parent.
-  for (const seg of await flows.find({ app, kind: 'segment', 'from.flow': slug }).toArray()) {
+  // Segments are cut from main flows only, so a variant's edit moves none.
+  const segments = flow.variant ? [] : await flows.find({ app, kind: 'segment', 'from.flow': slug, ...MAIN }).toArray();
+  for (const seg of segments) {
     let [start, end] = seg.from!.steps;
     const segSteps = [...seg.steps];
     let changed = false;

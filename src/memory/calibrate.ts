@@ -29,6 +29,7 @@
  * model without asking for them again.
  */
 
+import { MAIN } from '../flows/variants.js';
 import type { CalibrationGoals, Cutoffs, FittedCutoffs } from '../store/types.js';
 import { collections } from '../store/db.js';
 import { embed, embedderConfig } from '../store/embed.js';
@@ -172,7 +173,8 @@ export async function calibrate(app: string, input: CalibrateInput = {}): Promis
   if (!cfg) throw new Error('calibrate fits the cutoffs for matching by meaning, and no embedding model is configured — set EMBED_KEY, or EMBED_URL and EMBED_MODEL');
 
   const c = await collections();
-  const flows = await c.flows.find({ app }, { projection: { slug: 1, title: 1, from: 1, embedding: 1 } }).toArray();
+  // Main flows only: a variant shares its flow's name, and would be scored as a second, competing answer.
+  const flows = await c.flows.find({ app, ...MAIN }, { projection: { slug: 1, title: 1, from: 1, embedding: 1 } }).toArray();
   if (!flows.length) throw new Error(`no flows for '${app}' — save some first`);
   const unembedded = flows.filter((f) => f.embedding?.length !== cfg.dims);
   if (unembedded.length) {
