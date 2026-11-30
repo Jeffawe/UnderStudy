@@ -631,11 +631,17 @@ export async function parseScript(
 
   const snippet = (node: ts.Node) => node.getText().replace(/\s+/g, ' ').slice(0, 80);
   const drop = (why: string, node: ts.Node) => dropped.push(`${why}: ${snippet(node)}`);
+  /**
+   * A WAIT that can't be kept refuses the save. Dropping a check only makes the
+   * flow check less; dropping a wait makes the next step run too early, and a
+   * login that hasn't finished yet then fails somewhere that says nothing about it.
+   */
+  const refuse = (why: string, node: ts.Node) => warnings.push(`${why}: ${snippet(node)}`);
 
   /** A URL wait, from `waitForURL(x)` or `expect(page).toHaveURL(x)`. */
   const pushWaitUrl = (arg: ts.Expression | undefined, node: ts.Node) => {
     const match = textMatch(arg);
-    if (!match) return drop('URL wait with a non-literal URL, not kept', node);
+    if (!match) return refuse('URL wait with a non-literal URL — write it as a string, glob or /regex/', node);
     events.push({
       seq: events.length,
       ts: events.length,
@@ -657,7 +663,7 @@ export async function parseScript(
   /** A `wait_response` step from what waitForResponse() was given. */
   const pushWaitResponse = (arg: ts.Expression | undefined, node: ts.Node) => {
     const { check, why } = responseWaitFrom(arg);
-    if (!check) return drop(`${why ?? 'waitForResponse()'}, not kept`, node);
+    if (!check) return refuse(why ?? 'waitForResponse() it could not read', node);
     const { url, ...rest } = check;
     events.push({
       seq: events.length, ts: events.length, action: 'wait_response', value: url,
@@ -865,7 +871,7 @@ export async function parseScript(
         if (method === 'waitForURL') pushWaitUrl(arg, node);
         else if (method === 'waitForSelector') {
           const css = arg ? text(arg) : undefined;
-          if (css === undefined) drop('waitForSelector with a non-literal selector, not kept', node);
+          if (css === undefined) refuse('waitForSelector with a non-literal selector', node);
           else {
             const state = readState(node.arguments[1]);
             const kind: AssertKind = state === 'hidden' || state === 'detached' ? 'hidden' : 'visible';
@@ -874,9 +880,25 @@ export async function parseScript(
         } else if (method === 'waitForResponse') {
           pushWaitResponse(node.arguments[0], node);
         } else if (!SETTLING_WAITS.has(method)) {
-          drop(`${method}() is not kept (replay can't wait on network events)`, node);
+          refuse(`${method}() can't be replayed — wait for what it leads to (waitForResponse, waitForURL, or a locator's waitFor())`, node);
+        } else if (method === 'waitForLoadState' && arg && text(arg) === 'networkidle') {
+          // Replay settles after every step, but not on a quiet network. Not
+          // refused: most scripts use it as a habit, not because it's needed.
+          drop("waitForLoadState('networkidle') is not kept — replay doesn't wait for a quiet network; if a step needs a response first, waitForResponse it", node);
         }
         // waitForLoadState / waitForNavigation: replay settles after every step anyway.
+      }
+
+      // `page.getByRole('heading', …).waitFor()` — a wait for an element. Kept
+      // as a check that it's there, which replay retries until it is.
+      if (!action && method === 'waitFor') {
+        const t = readTarget(node.expression.expression);
+        if (!t.rooted) refuse('waitFor() on a locator held in a variable — write the locator inline, e.g. page.getByRole(...).waitFor()', node);
+        else if (t.bare || !addresses(t.merged)) refuse('waitFor() on something with no usable locator', node);
+        else {
+          const state = readState(node.arguments[0]);
+          pushAssert(t, state === 'hidden' || state === 'detached' ? 'hidden' : 'visible', undefined, node);
+        }
       }
 
       if (action) {
@@ -959,7 +981,7 @@ export async function parseScript(
   };
 
   visit(sourceFile);
-  for (const [name, call] of deferred) drop(`waitForResponse() kept in "${name}" but never awaited, not kept`, call);
+  for (const [name, call] of deferred) refuse(`waitForResponse() kept in "${name}" but never awaited`, call);
 
   return {
     recording: buildRecording(
@@ -981,7 +1003,10 @@ function responseWaitFrom(arg: ts.Expression | undefined): { check?: Record<stri
   if (!arg) return { why: 'waitForResponse() with nothing to wait for' };
   const literal = text(arg);
   if (literal) return { check: { url: literal } };
-  if (ts.isRegularExpressionLiteral(arg)) return { why: 'waitForResponse(/regex/) — write the address as a string or glob' };
+  if (ts.isRegularExpressionLiteral(arg)) {
+    const match = textMatch(arg);
+    if (match?.regex) return { check: { url: match.source, urlRegex: true, urlFlags: match.flags } };
+  }
   if (!ts.isArrowFunction(arg) && !ts.isFunctionExpression(arg)) return { why: 'waitForResponse() with a predicate held in a variable' };
   const body = arg.body.getText();
   const url = body.match(/\.url\(\)\s*(?:\.(?:includes|endsWith|startsWith)\(\s*|===?\s*)['"`]([^'"`]+)['"`]/)?.[1];

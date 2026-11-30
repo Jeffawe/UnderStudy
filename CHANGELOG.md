@@ -1,0 +1,81 @@
+# Changelog
+
+What changed in each release of `@jeffawe/understudy`. Newest first.
+
+## Unreleased
+
+### Added
+- **Run up to the commit.** `understudy_run { stopBeforeCommit: true }` and
+  `--until-commit` run a flow or plan that would buy or book something, up to
+  that step. The step's control is checked, and never pressed.
+- **Stale-flow warnings in recall.** Each flow shows when it last passed and
+  last failed. When the best match's last run failed, or its last pass took a
+  path nobody accepted yet, recall says so in `why`. The CLI marks these
+  `LAST RUN FAILED` and `path not accepted`.
+- **Step timeout setting.** `UNDERSTUDY_TIMEOUT_MS` sets it for every app.
+  `understudy app <app> --timeout <ms>` or `understudy_app { timeoutMs }`
+  sets it for one app. The default is still 10 s.
+- **Fuller steps in recall.** An agent driving a flow itself now gets each
+  step's lookup type, scope, text filter, frame, `exact`, `force`, what an
+  assert checks, and when a human step is done. `recall --steps` shows them.
+- Script import keeps `locator.waitFor()` as a check, and
+  `waitForResponse(/regex/)` as a response wait.
+
+### Changed
+- **A wait that can't be kept now stops the save**, instead of being dropped.
+  This covers a predicate `waitForURL`, `waitForRequest`, `waitForEvent`, and
+  a `waitForResponse` that's never awaited. Without the wait, the next step
+  runs too early. Checks that can't be kept (`toHaveCount`…) are still only
+  reported. `waitForLoadState('networkidle')` is now reported as not kept.
+- Clicking a control named "Book" now counts as committing something, like
+  "Pay" and "Place order".
+
+### Fixed
+- Old select steps saved from `selectOption({ label: … })` no longer ask for a
+  login value named after the option. They pick it, with no re-saving needed.
+- Some old forced clicks no longer appear to need a login value called
+  `{ force: true }` in recall.
+
+## 0.4.0 — 2026-11-25
+
+- `understudy calibrate` / `understudy_calibrate` fits when recall calls a
+  goal known, per app and embedding model. `reembed` re-fits every app that
+  has kept goals.
+- `reembed` no longer leaves a database half-switched when it fails.
+
+## 0.3.0 — 2026-11-25
+
+- A flow that buys something is proven up to its commit step when saved.
+  `understudy prove` / `understudy_save { flow }` proves a saved one the same
+  way.
+- Human steps (`human('…', { untilText | untilUrl | untilResponse })`),
+  server response waits (`wait_response`), app-state preconditions
+  (`requires` / `establishes`), and adding steps to a saved flow
+  (`understudy edit`, `understudy_save { flow, add }`).
+- Accept a changed path by triaging its `flow_drift` finding as `expected`.
+- Saving offers end checks: headings, ticked boxes and status messages seen
+  when the flow ended.
+- On a tie, recall ranks a person's recording ahead of an agent's.
+- Fixed: script import options, and the addresses steps record.
+
+## 0.2.2 — 2026-11-23
+
+- Script import keeps assertions instead of dropping them.
+- Fixed placeholder and label lookups.
+- Data now lives under `~/.understudy`.
+- A failed assertion says what it saw, and every failed step names its
+  locator. Console warnings are no longer findings.
+
+## 0.2.1 — 2026-11-21
+
+- Links to the recorder on the Chrome Web Store, and uses npm's preferred bin
+  paths.
+- Exits quietly when output is piped into `head`.
+
+## 0.2.0 — 2026-11-20
+
+- First published release. It has the MongoDB memory, the Chrome, Edge and
+  Firefox recorder extension, and the MCP server.
+- Flows can be saved unproven, and recall warns about them.
+- Login values that are missing are asked for in the terminal, and agents are
+  told which env line to add.

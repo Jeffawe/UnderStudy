@@ -37,6 +37,7 @@ import type { EndCheck } from '../core/replay.js';
 import { MissingValuesError } from '../flows/execute.js';
 import { parseScript } from '../adapters/recorder/script.js';
 import { setPlaceholders, appPlaceholders } from '../memory/placeholders.js';
+import { setAppTimeout, timeoutFor } from '../store/app-settings.js';
 import { calibrate } from '../memory/calibrate.js';
 import { VERSION } from './version.js';
 
@@ -171,7 +172,7 @@ async function continueRun(state: PlanState, opts: { headed?: boolean }) {
 
 /** What a finished run tells the agent. */
 function report(state: Extract<PlanState, { status: 'planned' }>, out: Awaited<ReturnType<typeof runPlan>>) {
-  const { executed, recorded, plan, nowProven } = out;
+  const { executed, recorded, plan, nowProven, commit } = out;
   const r = executed.result;
   const byPerson = r.steps.filter((s) => s.viaHuman || s.viaHandoff);
   return {
@@ -179,6 +180,7 @@ function report(state: Extract<PlanState, { status: 'planned' }>, out: Awaited<R
     runId: state.runId,
     plan,
     seams: state.seams,
+    ...(commit && r.stoppedBefore !== undefined ? { stoppedBefore: `step ${commit.index}, ${commit.reason}: its control was there and ready, and was not pressed — nothing after it ran` } : {}),
     failedSteps: r.steps.filter((s) => !s.ok).map((s) => ({ seq: s.seq, action: s.action, error: s.error, ...(s.saw ? { saw: s.saw } : {}) })),
     ...(byPerson.length ? { doneByAPerson: byPerson.map((s) => ({ seq: s.seq, how: s.viaHuman ? `human step, ${s.viaHuman === 'page' ? 'the page showed it done' : 'they said it was done'}` : 'a failed step they did by hand' })) } : {}),
     unexpectedPages: r.steps.filter((s) => s.unexpectedPage).map((s) => ({ seq: s.seq, ...s.unexpectedPage })),
@@ -211,6 +213,7 @@ server.registerTool('understudy_run', {
     subGoals: z.array(z.string()).optional().describe('Skip the decompose question.'),
     dryRun: z.boolean().optional().describe('Plan only; open no browser.'),
     allowPurchases: z.boolean().optional(),
+    stopBeforeCommit: z.boolean().optional().describe('Run up to the first step that commits something real; check it, never press it.'),
     values, headed: z.boolean().optional(),
   },
 }, (a) => wrap(async () => {
@@ -219,6 +222,7 @@ server.registerTool('understudy_run', {
     ...(a.subGoals ? { subGoals: a.subGoals } : {}),
     ...(a.dryRun ? { dryRun: true } : {}),
     ...(a.allowPurchases ? { allowPurchases: true } : {}),
+    ...(a.stopBeforeCommit ? { stopBeforeCommit: true } : {}),
   });
   if (a.values) valuesByRun.set(state.runId, a.values);
   return continueRun(state, a.headed ? { headed: true } : {});
@@ -449,14 +453,16 @@ function provenUpTo(flow: Flow) {
 }
 
 server.registerTool('understudy_app', {
-  description: 'An app\'s settings. placeholders ["email"] keeps email addresses out of memory: they become placeholders, and the values move to the user\'s env file.',
+  description: 'An app\'s settings. placeholders ["email"] keeps email addresses out of memory: they become placeholders, and the values move to the user\'s env file. timeoutMs: how long a step may wait (default 10000).',
   inputSchema: {
     app: z.string(),
     placeholders: z.array(z.enum(['email'])).optional().describe('[] turns it off for new flows.'),
+    timeoutMs: z.number().int().nullable().optional().describe('null: back to the default.'),
   },
-}, ({ app, placeholders }) => wrap(async () => {
-  if (placeholders) return setPlaceholders(app, placeholders);
-  return { app, placeholders: await appPlaceholders(app) };
+}, ({ app, placeholders, timeoutMs }) => wrap(async () => {
+  const set = timeoutMs !== undefined ? await setAppTimeout(app, timeoutMs) : undefined;
+  if (placeholders) return { ...(await setPlaceholders(app, placeholders)), ...(set ? { timeoutMs: set.timeoutMs ?? 'default' } : {}) };
+  return { app, placeholders: await appPlaceholders(app), timeoutMs: (await timeoutFor(app)) ?? 'default (10000)' };
 }));
 
 server.registerTool('understudy_calibrate', {

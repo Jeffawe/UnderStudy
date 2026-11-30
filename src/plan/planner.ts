@@ -22,6 +22,7 @@ import type { Flow, Run, Step } from '../store/types.js';
 import { recall, type FlowMatch } from '../memory/recall.js';
 import { vocabulary } from '../memory/vocabulary.js';
 import { destructiveControls } from '../memory/notes.js';
+import { commitSteps } from '../flows/destructive.js';
 import { resolveSeam, acceptSeamAnswer } from './seams.js';
 import type { RawRecording } from '../core/recording.js';
 import { execute, type ExecuteOptions } from '../flows/execute.js';
@@ -35,6 +36,11 @@ export interface PlanRequest {
   subGoals?: string[];
   dryRun?: boolean;
   allowPurchases?: boolean;
+  /**
+   * A plan that commits something real runs up to its first commit step, whose
+   * control is checked and never pressed — the whole form, without the booking.
+   */
+  stopBeforeCommit?: boolean;
 }
 
 export type PlanState =
@@ -94,6 +100,7 @@ export async function start(req: PlanRequest): Promise<PlanState> {
       ...(req.subGoals?.length ? { subGoals: req.subGoals } : {}),
       ...(req.dryRun ? { dryRun: true } : {}),
       ...(req.allowPurchases ? { allowPurchases: true } : {}),
+      ...(req.stopBeforeCommit ? { stopBeforeCommit: true } : {}),
     },
   };
   const { insertedId } = await runs.insertOne(run);
@@ -224,14 +231,15 @@ async function advance(run: Run): Promise<PlanState> {
     });
   }
 
-  // 3. Safety: refuse anything that commits something real, unless allowed.
-  if (!planning.allowPurchases) {
+  // 3. Safety: refuse anything that commits something real, unless allowed —
+  // or unless the run stops before it (see runPlan).
+  if (!planning.allowPurchases && !planning.stopBeforeCommit) {
     const risky = chain.find((f) => f.destructive);
-    if (risky) return block(run, `${risky.slug} is destructive (${risky.destructiveBecause}) — allow purchases to run it`);
+    if (risky) return block(run, `${risky.slug} is destructive (${risky.destructiveBecause}) — stop before the commit to run everything up to it, or allow purchases to run it`);
     const controls = await destructiveControls(run.app);
     for (const f of chain) {
       const hit = f.steps.find((s) => s.name && ['click', 'press', 'dispatch_click'].includes(s.action) && controls.has(s.name.toLowerCase()));
-      if (hit) return block(run, `${f.slug} clicks "${hit.name}", which a fact says commits something real: ${controls.get(hit.name!.toLowerCase())}`);
+      if (hit) return block(run, `${f.slug} clicks "${hit.name}", which a fact says commits something real: ${controls.get(hit.name!.toLowerCase())} — stop before the commit, or allow purchases`);
     }
   }
 
@@ -304,7 +312,14 @@ export async function recordingForPlan(runId: string): Promise<{ run: Run; recor
  */
 export async function runPlan(runId: string, opts: Pick<ExecuteOptions, 'values' | 'headed' | 'onHuman' | 'onStuck'> = {}) {
   const { run, recording, steps, starts, unproven } = await recordingForPlan(runId);
-  const executed = await execute(recording, { ...opts, useLessons: true });
+  // Up to the commit: the first step that commits something, counting facts.
+  // Not a human step — unlike proving a save, a run has someone to ask.
+  const commit = run.planning?.stopBeforeCommit && !run.planning.allowPurchases
+    ? commitSteps(steps, await destructiveControls(run.app))[0]
+    : undefined;
+  const executed = await execute(recording, {
+    ...opts, useLessons: true, ...(commit ? { stopBefore: recording.events[commit.index]!.seq } : {}),
+  });
   const recorded = await recordRun({
     app: run.app, flow: run.plan.join('+'), plan: run.plan, goal: run.goal, mode: 'run',
     result: executed.result, steps, runId: run._id!, starts, ...(unproven ? { unproven: true } : {}),
@@ -314,5 +329,5 @@ export async function runPlan(runId: string, opts: Pick<ExecuteOptions, 'values'
   for (const [i, slug] of run.plan.entries()) {
     if (await proveByRun(run.app, slug, executed.result, starts[i])) nowProven.push(slug);
   }
-  return { executed, recorded, plan: run.plan, nowProven };
+  return { executed, recorded, plan: run.plan, nowProven, ...(commit ? { commit } : {}) };
 }

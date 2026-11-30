@@ -22,6 +22,7 @@ const { startExtensionRecorder } = await import('../src/adapters/recorder/extens
 const { recordLive } = await import('../src/adapters/recorder/live.js');
 const { replay } = await import('../src/core/replay.js');
 const { execute, prove } = await import('../src/flows/execute.js');
+const { close: closeDb } = await import('../src/store/db.js');
 const { loadSessionById } = await import('../src/core/auth-cache.js');
 const { recorderSource } = await import('../scripts/build-extension.js');
 import { startFixtureApp, type FixtureApp } from './fixture-app.js';
@@ -45,6 +46,7 @@ before(async () => {
 });
 
 after(async () => {
+  await closeDb(); // execute reads the app's step timeout
   await browser?.close();
   await shop?.close();
   await rm(profile, { recursive: true, force: true });

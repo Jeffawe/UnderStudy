@@ -16,6 +16,7 @@ import { buildRecording, type RawRecording } from '../core/recording.js';
 import type { ReplayResult } from '../core/replay.js';
 import { execute, prove, MissingValuesError, type ExecuteOptions } from '../flows/execute.js';
 import { destructiveControls, remember } from '../memory/notes.js';
+import { commitSteps } from '../flows/destructive.js';
 import { start, answer, runPlan, type PlanState } from '../plan/planner.js';
 import { distillRequest, saveDistilled } from '../flows/distill.js';
 import { readFile, writeFile, mkdir, chmod } from 'node:fs/promises';
@@ -28,8 +29,9 @@ import type { Flow } from '../store/types.js';
 import { acceptPaths, recordRun, type RecordedRun } from '../flows/runs.js';
 import { listFindings, triage, type Verdict } from '../flows/findings.js';
 import { VERSION } from './version.js';
-import { recall, type Recall } from '../memory/recall.js';
+import { recall, stepLine, type Recall } from '../memory/recall.js';
 import { setPlaceholders, appPlaceholders } from '../memory/placeholders.js';
+import { setAppTimeout, timeoutFor } from '../store/app-settings.js';
 import * as store from '../store/db.js';
 import { valueEnvName, readConfig, writeConfig, loadedFrom, HOME, expandHome, writeEnvValues } from '../store/settings.js';
 
@@ -53,7 +55,7 @@ COMMANDS
   calibrate <app>       fit when recall calls a goal known, for this app and model
   record <app>          capture a flow in your own Chrome, with the extension
   extension             where the Chrome extension is, and how to load it
-  app <app>             an app's settings, e.g. --placeholder email
+  app <app>             an app's settings, e.g. --placeholder email, --timeout 20000
   import <app> <file>   read an existing Playwright script into a recording
   recordings [app]      list captured recordings
   save <hash> "<name>"  prove a recording by replaying it, then save it as a flow
@@ -96,6 +98,7 @@ REPLAY and SAVE
                         e.g. --value SECRET.password=hunter2 (repeatable)
   --headed              watch it replay
   --allow-purchases     replay a flow marked destructive (refused by default)
+  --until-commit        run a destructive flow up to its commit step: checked, never pressed
 
 SAVE
   --slug <name>         the flow's short name (default: made from the name)
@@ -526,13 +529,21 @@ async function cmdRecordExtension(slug: string, flags: Flags) {
  * understudy app <app>                          the app's settings
  * understudy app <app> --placeholder email      keep its email fields as placeholders
  * understudy app <app> --no-placeholders        stop doing that for new flows
+ * understudy app <app> --timeout <ms|default>   how long a step may wait
  */
 async function cmdApp(positional: string[], flags: Flags) {
   const app = positional[0] ?? fail('app needs an app name', 'understudy app myapp --placeholder email');
+  const timeout = str(flags.get('timeout'));
+  if (timeout !== undefined) {
+    const out = await setAppTimeout(app, timeout === 'default' ? null : Number(timeout)).catch((e: Error) => fail(e.message));
+    console.log(`${app}: a step may wait ${out.timeoutMs ? `${out.timeoutMs} ms` : 'the default (UNDERSTUDY_TIMEOUT_MS, else 10000 ms)'}`);
+  }
   const kinds = all(flags, 'placeholder');
   if (!kinds.length && !flags.has('no-placeholders')) {
+    if (timeout !== undefined) return;
     const current = await appPlaceholders(app);
     console.log(`${app}: placeholders ${current.length ? current.join(', ') : 'passwords only (the default)'}`);
+    console.log(`${app}: a step may wait ${(await timeoutFor(app)) ?? 10000} ms`);
     return;
   }
   const out = await setPlaceholders(app, flags.has('no-placeholders') ? [] : kinds).catch((e: Error) => fail(e.message));
@@ -616,9 +627,12 @@ async function cmdImport(positional: string[], flags: Flags) {
  * Run a recording with everything around it (saved session, lessons, stale
  * sessions) via flows/execute.ts, and say what's worth knowing as it goes.
  */
-async function executeWithReport(recording: RawRecording, flags: Flags, opts: { useLessons: boolean }): Promise<ReplayResult> {
+async function executeWithReport(recording: RawRecording, flags: Flags, opts: { useLessons: boolean; stopBefore?: number }): Promise<ReplayResult> {
   const values = valuesFromFlags(flags);
-  const x = await withLoginValues(values, (v) => execute(recording, { values: v, headed: flags.has('headed'), useLessons: opts.useLessons, ...personAtTerminal() }))
+  const x = await withLoginValues(values, (v) => execute(recording, {
+    values: v, headed: flags.has('headed'), useLessons: opts.useLessons, ...personAtTerminal(),
+    ...(opts.stopBefore !== undefined ? { stopBefore: opts.stopBefore } : {}),
+  }))
     .catch((e: Error) => fail(e.message));
   if (x.sessionRestoredFrom) console.log(`session: restored (saved ${x.sessionRestoredFrom})`);
   if (x.staleSession) {
@@ -654,10 +668,14 @@ async function runSavedFlow(app: string, slug: string, flags: Flags, how: { mode
   const flow = await flows.findOne({ app, slug });
   if (!flow) fail(`no flow '${slug}' for app '${app}'`, `understudy flows ${app}`);
 
+  // Up to the commit: the first step that commits something, counting facts.
+  const untilCommit = flags.has('until-commit') && !flags.has('allow-purchases');
+  const commit = untilCommit ? commitSteps(flow.steps, await destructiveControls(app))[0] : undefined;
+
   // The safety gate: a destructive flow does something real every time it runs.
-  if (!flags.has('allow-purchases')) {
+  if (!flags.has('allow-purchases') && !untilCommit) {
     if (flow.destructive) {
-      fail(`'${slug}' is marked destructive (${flow.destructiveBecause}) — running it may place a real order`, 'pass --allow-purchases if that is genuinely fine');
+      fail(`'${slug}' is marked destructive (${flow.destructiveBecause}) — running it may place a real order`, 'pass --until-commit to run up to that step, or --allow-purchases if running it is genuinely fine');
     }
     const controls = await destructiveControls(app);
     const hit = flow.steps.find((s) => s.name && ['click', 'press', 'dispatch_click'].includes(s.action) && controls.has(s.name.toLowerCase()));
@@ -666,7 +684,9 @@ async function runSavedFlow(app: string, slug: string, flags: Flags, how: { mode
 
   console.log(`running ${app}/${slug} — ${flow.title}\n`);
   if (flow.proven === false) console.log(`note: '${slug}' is UNPROVEN (${flow.unprovenBecause}) — this run will tell.\n`);
-  const result = await executeWithReport(recordingFrom(flow), flags, { useLessons: true });
+  const recording = recordingFrom(flow);
+  if (commit) console.log(`stopping before step ${commit.index}: ${commit.reason}\n`);
+  const result = await executeWithReport(recording, flags, { useLessons: true, ...(commit ? { stopBefore: recording.events[commit.index]!.seq } : {}) });
   printReplay(result);
   const run = await recordRun({
     app, flow: slug, result, steps: flow.steps, mode: how.mode, ...(how.goal ? { goal: how.goal } : {}), ...(flow.proven === false ? { unproven: true } : {}),
@@ -684,7 +704,8 @@ function printRecall(r: Recall, showSteps = false) {
   if (r.flows.length) {
     console.log('flows');
     for (const f of r.flows) {
-      const marks = [f.proven === false && 'UNPROVEN', f.destructive && 'DESTRUCTIVE', f.requiresSession && 'needs session', f.kind === 'segment' && 'segment'].filter(Boolean).join(', ');
+      const failedLast = f.lastFailed && (!f.lastPassed || f.lastFailed.at > f.lastPassed);
+      const marks = [f.proven === false && 'UNPROVEN', failedLast && 'LAST RUN FAILED', f.pathNotAccepted && 'path not accepted', f.destructive && 'DESTRUCTIVE', f.requiresSession && 'needs session', f.kind === 'segment' && 'segment'].filter(Boolean).join(', ');
       console.log(`  ${f.score.toFixed(3)}  ${f.slug.padEnd(32)} ${f.title}${marks ? `  [${marks}]` : ''}`);
     }
   }
@@ -695,11 +716,7 @@ function printRecall(r: Recall, showSteps = false) {
   if (r.best && r.steps) {
     console.log(`\n${r.best.slug}: ${r.steps.length} steps${showSteps ? '' : '  (--steps to list them)'}`);
     if (showSteps) {
-      for (const s of r.steps) {
-        const target = s.role && s.name ? `${s.role} "${s.name}"` : s.testId ? `[test id ${s.testId}]` : s.css ? `[${s.css}]` : '';
-        const what = s.placeholder ? `= <${s.placeholder}>` : s.value !== undefined ? `= "${s.value}"` : '';
-        console.log(`  ${String(s.n).padStart(3)}  ${s.action.padEnd(7)} ${target}${s.nth !== undefined ? ` (#${s.nth})` : ''} ${what}`.trimEnd());
-      }
+      for (const s of r.steps) console.log(`  ${stepLine(s)}`);
     }
   }
   for (const need of r.needs ?? []) {
@@ -734,6 +751,7 @@ async function cmdRun(positional: string[], flags: Flags) {
       app, goal, subGoals,
       ...(flags.has('dry-run') ? { dryRun: true } : {}),
       ...(flags.has('allow-purchases') ? { allowPurchases: true } : {}),
+      ...(flags.has('until-commit') ? { stopBeforeCommit: true } : {}),
     });
     return reportPlan(state, flags);
   }
@@ -783,10 +801,11 @@ async function reportPlan(state: PlanState, flags: Flags) {
   }
   console.log();
   const values = valuesFromFlags(flags);
-  const { executed, recorded, nowProven } = await withLoginValues(values, (v) => runPlan(state.runId, { values: v, headed: flags.has('headed'), ...personAtTerminal() }))
+  const { executed, recorded, nowProven, commit } = await withLoginValues(values, (v) => runPlan(state.runId, { values: v, headed: flags.has('headed'), ...personAtTerminal() }))
     .catch((e: Error) => fail(e.message));
   if (executed.lessons?.fired) console.log(`lessons  ${executed.lessons.fired} fired, ${executed.lessons.helped} on steps that have failed before\n`);
   printReplay(executed.result);
+  if (commit && executed.result.stoppedBefore !== undefined) console.log(`stopped  before step ${commit.index} (${commit.reason}) — checked, not pressed`);
   printRunReport(recorded);
   for (const slug of nowProven) console.log(`proven   '${slug}' passed, so it's no longer marked unproven`);
   if (!executed.result.ok) process.exitCode = 3;

@@ -26,7 +26,7 @@ import { type Frame, type Locator, type Page, type Response } from 'playwright';
 import { openLease, type BrowserLease } from './browser.js';
 import { computeSig, urlPattern, waitForAriaStable } from './sig.js';
 import { acceptBaseline, captureCheckpoint, worthJudging, VISUAL_SEVERE, type VisualCheck } from './visual.js';
-import { describeResponse, forced, humanUntil, responseCheckOf, type HumanUntil, type ResponseCheck, type RawEvent, type RawRecording } from './recording.js';
+import { describeResponse, forced, humanUntil, responseCheckOf, type HumanUntil, type ResponseCheck, type RawEvent, type RawRecording, literalValue } from './recording.js';
 import type { StorageState } from './auth-cache.js';
 import type { PendingDecision } from './types.js';
 
@@ -532,9 +532,10 @@ export function urlGlob(glob: string): RegExp {
 /** Steps that only look, so a response wait still counts what came before them. */
 const WAITS = new Set(['wait_url', 'wait_text', 'wait_response', 'assert', 'snapshot']);
 
-/** A substring of the address, or a glob over it. */
-function urlMatches(pattern: string, href: string): boolean {
-  return pattern.includes('*') ? urlGlob(pattern).test(href) : href.includes(pattern);
+/** A substring of the address, a glob over it, or a regex. */
+function urlMatches(check: Pick<ResponseCheck, 'url' | 'regexFlags'>, href: string): boolean {
+  if (check.regexFlags !== undefined) return new RegExp(check.url, check.regexFlags).test(href);
+  return check.url.includes('*') ? urlGlob(check.url).test(href) : href.includes(check.url);
 }
 
 /** `items.0.id` of a parsed JSON body. */
@@ -571,7 +572,7 @@ class ResponseLog {
     const near = new Set<string>();
     for (;;) {
       for (const r of this.seen) {
-        if (r.used || r.step < since || !urlMatches(check.url, r.url)) continue;
+        if (r.used || r.step < since || !urlMatches(check, r.url)) continue;
         const said = `${r.method} ${new URL(r.url).pathname} → ${r.status}`;
         if ((check.method && r.method !== check.method) || (check.status !== undefined && r.status !== check.status)) {
           near.add(said);
@@ -749,7 +750,8 @@ const NAVIGATING_ACTIONS = new Set(['click', 'press', 'goto', 'select']);
 
 /** Resolve a step's value, whether literal or a reference. */
 function valueFor(event: RawEvent, values: Record<string, string>): string | undefined {
-  if (event.value !== undefined) return event.value;
+  const literal = literalValue(event);
+  if (literal !== undefined) return literal;
   if (event.valueRef === undefined) return undefined;
   return values[event.valueRef];
 }
@@ -796,7 +798,7 @@ export async function replay(
     ...recording.events.filter((e) => e.action === 'wait_response').map((e) => responseCheckOf(e.value, e.hints)),
     ...recording.events.filter((e) => e.action === 'human').map((e) => humanUntil(e)?.response),
   ].filter((c): c is ResponseCheck => Boolean(c?.field));
-  const responses = new ResponseLog((url) => checks.some((c) => urlMatches(c.url, url)));
+  const responses = new ResponseLog((url) => checks.some((c) => urlMatches(c, url)));
   /** Route of the page we are on, so a lesson can be scoped to one page. */
   let lastPattern: string | undefined;
 

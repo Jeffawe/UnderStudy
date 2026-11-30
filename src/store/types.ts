@@ -38,6 +38,8 @@ export interface App {
    * value moves to the user's env file. See memory/placeholders.ts.
    */
   placeholders?: PlaceholderKind[];
+  /** How long one step may wait, in ms — overrides UNDERSTUDY_TIMEOUT_MS. See store/app-settings.ts. */
+  timeoutMs?: number;
   /**
    * Goals to fit recall's known/unknown cutoffs from (`understudy calibrate`).
    * Kept so `reembed` can re-fit them for a new model without asking again.
@@ -276,6 +278,8 @@ export interface Run {
     states?: Record<string, { use: string } | { holds: true }>;
     dryRun?: boolean;
     allowPurchases?: boolean;
+    /** Run up to the first commit step, check its control, and stop there. */
+    stopBeforeCommit?: boolean;
   };
   startedAt: Date;
   endedAt?: Date;

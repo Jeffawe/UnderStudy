@@ -33,7 +33,8 @@
     "dist",
     "extension",
     "build/extension/firefox",
-    "REASONER.md"
+    "REASONER.md",
+    "CHANGELOG.md"
   ],
   "publishConfig": {
     "access": "public"

@@ -43,7 +43,7 @@ test('assertions and waits are kept as steps, in the order they happen', async (
   await expect(page.getByRole('heading', { name: 'Shop' })).toBeVisible();
   await expect(page.getByText('Sign in')).not.toBeVisible();
   await expect.soft(page.locator('nav')).toContainText('Profile');
-  await page.waitForLoadState('networkidle');
+  await page.waitForLoadState();
   await page.waitForSelector('main h1');`);
   assert.deepEqual(warnings, []);
   assert.deepEqual(dropped, []);
@@ -61,13 +61,38 @@ test('an assertion the IR cannot say is reported, not silently dropped', async (
   await expect(heading).toBeVisible();
   await expect(page.getByRole('list')).toHaveCount(3);
   await expect.poll(async () => 1).toBe(1);
-  await page.waitForRequest('**/api');`);
+  await page.waitForLoadState('networkidle');`);
   assert.equal(warnings.length, 0, 'dropped checks do not refuse the save');
   assert.equal(dropped.length, 4);
   assert.match(dropped[0]!, /held in a variable/);
   assert.match(dropped[1]!, /toHaveCount/);
   assert.match(dropped[2]!, /expect\.poll/);
-  assert.match(dropped[3]!, /waitForRequest/);
+  assert.match(dropped[3]!, /networkidle/);
+});
+
+test('a wait it cannot keep refuses the save — the next step would run too early', async () => {
+  const { warnings, dropped } = await parse(`
+  await page.goto('/');
+  await page.waitForURL((u) => !u.pathname.includes('login'));
+  await page.waitForRequest('**/api');
+  const box = page.getByRole('textbox');
+  await box.waitFor();
+  const later = page.waitForResponse('/api/x');`);
+  assert.deepEqual(dropped, []);
+  assert.equal(warnings.length, 4, warnings.join('\n'));
+  assert.match(warnings[0]!, /non-literal URL/);
+  assert.match(warnings[1]!, /waitForRequest/);
+  assert.match(warnings[2]!, /held in a variable/);
+  assert.match(warnings[3]!, /never awaited/);
+});
+
+test('a locator waitFor() is kept as a check that the element is there (or gone)', async () => {
+  const { recording, warnings } = await parse(`
+  await page.goto('/');
+  await page.getByRole('heading', { name: 'Welcome' }).waitFor();
+  await page.getByText('Loading').waitFor({ state: 'detached' });`);
+  assert.deepEqual(warnings, []);
+  assert.deepEqual(recording.events.slice(1).map((e) => [e.action, e.name, e.hints?.assert]), [['assert', 'Welcome', 'visible'], ['assert', 'Loading', 'hidden']]);
 });
 
 test('a failed step names its locator; URL globs mean what Playwright means', () => {
@@ -272,12 +297,13 @@ test('waitForResponse becomes a wait for the server: every way a spec writes it,
   await page.getByRole('button', { name: 'Book' }).click();
   await answer;
   await Promise.all([page.waitForResponse('**/api/visits'), page.getByRole('button', { name: 'Book' }).click()]);
-  await page.waitForResponse(/visits/);`, shop.url);
-  assert.deepEqual(recording.events.map((e) => e.action), ['goto', 'click', 'wait_response', 'click', 'wait_response'], 'each wait lands after the click that triggers it');
+  await Promise.all([page.waitForResponse(/visits$/), page.getByRole('button', { name: 'Book' }).click()]);`, shop.url);
+  assert.deepEqual(recording.events.map((e) => e.action), ['goto', 'click', 'wait_response', 'click', 'wait_response', 'click', 'wait_response'], 'each wait lands after the click that triggers it');
   assert.equal(recording.events[2]!.value, '/api/visits');
   assert.deepEqual(recording.events[2]!.hints, { status: 201, method: 'POST' });
   assert.equal(recording.events[4]!.value, '**/api/visits');
-  assert.match(dropped.join(), /waitForResponse\(\/regex\/\)/);
+  assert.deepEqual(recording.events[6]!.hints, { urlRegex: true, urlFlags: '' }, 'a regex address stays a regex');
+  assert.deepEqual(dropped, []);
 
   shop.set({ commission: 12 });
   const result = await replay(recording);

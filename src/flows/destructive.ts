@@ -16,7 +16,7 @@
 import type { Step } from '../store/types.js';
 
 const COMMIT_WORDS =
-  /\b(pay|purchase|buy|place order|order now|checkout|check out|confirm|delete|remove account|reset|deactivate|destroy|publish|subscribe|charge|submit order)\b/i;
+  /\b(pay|purchase|buy|book|place order|order now|checkout|check out|confirm|delete|remove account|reset|deactivate|destroy|publish|subscribe|charge|submit order)\b/i;
 
 const PAYMENT_HOSTS =
   /(^|\.)(stripe|paypal|braintree|adyen|checkout|squareup|klarna|worldpay|authorize)\.(com|net|io)$/i;

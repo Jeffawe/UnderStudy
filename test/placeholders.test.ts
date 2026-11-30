@@ -99,3 +99,24 @@ test('a newly saved flow reuses the placeholder for a known address; a new addre
 test('only known kinds', async () => {
   await assert.rejects(setPlaceholders('shop', ['phone']), /unknown placeholder kind/);
 });
+
+test('how long a step may wait: the app\'s own setting, else UNDERSTUDY_TIMEOUT_MS, else the default', async () => {
+  const { setAppTimeout, timeoutFor } = await import('../src/store/app-settings.js');
+  const before = process.env.UNDERSTUDY_TIMEOUT_MS;
+  try {
+    delete process.env.UNDERSTUDY_TIMEOUT_MS;
+    assert.equal(await timeoutFor('slow'), undefined, 'nothing set: replay keeps its default');
+    process.env.UNDERSTUDY_TIMEOUT_MS = '15000';
+    assert.equal(await timeoutFor('slow'), 15000);
+    await setAppTimeout('slow', 30000);
+    assert.equal(await timeoutFor('slow'), 30000, 'the app overrides the environment');
+    await assert.rejects(setAppTimeout('slow', 5), /from 1000 to 600000/);
+    await setAppTimeout('slow', null);
+    assert.equal(await timeoutFor('slow'), 15000);
+    process.env.UNDERSTUDY_TIMEOUT_MS = 'soon';
+    await assert.rejects(timeoutFor('slow'), /UNDERSTUDY_TIMEOUT_MS must be/);
+  } finally {
+    if (before === undefined) delete process.env.UNDERSTUDY_TIMEOUT_MS;
+    else process.env.UNDERSTUDY_TIMEOUT_MS = before;
+  }
+});

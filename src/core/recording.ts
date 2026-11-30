@@ -306,9 +306,24 @@ const VALUELESS_ACTIONS = new Set<RecordedAction>(['click', 'dispatch_click', 'c
  * then demanded a login value by that name, stopping the run before it began.
  */
 export function valueRefsOf(events: ReadonlyArray<Pick<RawEvent, 'action' | 'valueRef'>>): string[] {
-  const refs = events.filter((e) => e.valueRef && !VALUELESS_ACTIONS.has(e.action)).map((e) => e.valueRef!);
+  const refs = events.filter((e) => e.valueRef && !VALUELESS_ACTIONS.has(e.action) && legacyOption(e) === undefined).map((e) => e.valueRef!);
   return [...new Set(refs)];
 }
+
+/**
+ * The option an old `select` step chose, from before script import read
+ * `selectOption({ label: 'Large' })`: it stored the source text as a valueRef,
+ * so a run asked for a login value called "{ label: 'Large' }". Read as the
+ * literal it always was, so those flows need no re-saving.
+ */
+export function legacyOption(event: Pick<RawEvent, 'action' | 'valueRef'>): string | undefined {
+  if (event.action !== 'select' || !event.valueRef) return undefined;
+  return event.valueRef.match(/^\{\s*(?:label|value)\s*:\s*(['"`])(.*)\1\s*,?\s*\}$/s)?.[2];
+}
+
+/** The literal a step types, picks or checks for — its value, or an old select's option. */
+export const literalValue = (event: Pick<RawEvent, 'action' | 'value' | 'valueRef'>): string | undefined =>
+  event.value ?? legacyOption(event);
 
 /**
  * Should this step skip Playwright's actionability checks — `click({ force: true })`?
@@ -328,8 +343,10 @@ export function forced(event: Pick<RawEvent, 'action' | 'valueRef' | 'hints'>): 
  * `commission.amount` is above 0.
  */
 export interface ResponseCheck {
-  /** Address: a substring, or a glob (`**\/api/visits`). */
+  /** Address: a substring, or a glob (`**\/api/visits`) — or, with `regexFlags`, a regex's source. */
   url: string;
+  /** Set when `url` is a regex: its flags ('' for none). */
+  regexFlags?: string;
   method?: string;
   status?: number;
   /** A dot path into the JSON body, e.g. "commission.amount" or "items.0.id". */
@@ -347,6 +364,7 @@ export function responseCheckOf(url: unknown, hints: Record<string, unknown> | u
   const eq = h.equals;
   return {
     url,
+    ...(h.urlRegex ? { regexFlags: String(h.urlFlags ?? '') } : {}),
     ...(typeof h.method === 'string' ? { method: h.method.toUpperCase() } : {}),
     ...(typeof h.status === 'number' ? { status: h.status } : {}),
     ...(typeof h.field === 'string' ? { field: h.field } : {}),
@@ -358,7 +376,7 @@ export function responseCheckOf(url: unknown, hints: Record<string, unknown> | u
 /** `POST /api/visits → 201, commission.amount > 0` */
 export function describeResponse(c: ResponseCheck): string {
   const field = c.field ? `, ${c.field}${c.equals !== undefined ? ` = ${JSON.stringify(c.equals)}` : c.above !== undefined ? ` > ${c.above}` : ' present'}` : '';
-  return `${c.method ? `${c.method} ` : ''}${c.url}${c.status !== undefined ? ` → ${c.status}` : ''}${field}`;
+  return `${c.method ? `${c.method} ` : ''}${c.regexFlags !== undefined ? `/${c.url}/${c.regexFlags}` : c.url}${c.status !== undefined ? ` → ${c.status}` : ''}${field}`;
 }
 
 /** How a human step shows it's done, if it says. */

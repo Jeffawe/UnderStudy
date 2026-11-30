@@ -22,6 +22,7 @@ const { connect, close, collections } = await import('../src/store/db.js');
 const { saveFlow } = await import('../src/flows/save.js');
 const { distillRequest, saveDistilled } = await import('../src/flows/distill.js');
 const { start, answer, runPlan } = await import('../src/plan/planner.js');
+const { withHistory } = await import('../src/memory/recall.js');
 const { remember } = await import('../src/memory/notes.js');
 const { replay } = await import('../src/core/replay.js');
 const { buildRecording } = await import('../src/core/recording.js');
@@ -188,6 +189,17 @@ test('a fact can mark a control destructive, and the planner refuses it', { time
   if (blocked.status === 'blocked') assert.match(blocked.why, /deletes the account/);
   const allowed = await start({ app: 'shop', goal: 'profile', subGoals: ['log-in', 'open-the-profile-from-the-shop'], dryRun: true, allowPurchases: true });
   assert.equal(allowed.status, 'planned');
+
+  // Up to the commit: everything before the Profile click runs, the click is checked and never pressed.
+  const upTo = await start({ app: 'shop', goal: 'profile', subGoals: ['log-in', 'open-the-profile-from-the-shop'], stopBeforeCommit: true });
+  assert.equal(upTo.status, 'planned', JSON.stringify(upTo));
+  const out = await runPlan(upTo.runId, { values });
+  assert.equal(out.executed.result.ok, true, JSON.stringify(out.executed.result.steps.filter((s) => !s.ok)));
+  assert.ok(out.commit, 'it says which step it stopped before');
+  assert.equal(out.executed.result.stoppedBefore, out.executed.result.steps.at(-1)!.seq, 'the last step is the one held');
+  assert.equal(out.executed.result.steps.at(-1)!.held, true);
+  const { runs } = await collections();
+  assert.equal((await runs.findOne({ _id: out.recorded.runId }))!.stoppedBefore, out.executed.result.stoppedBefore, 'recorded as a partial run');
 });
 
 test('plan: a sub-goal nothing does blocks, with the closest flows', async () => {
@@ -242,4 +254,28 @@ test('app state: a flow that needs one gets the flow that makes it true first, o
   // 4. Asked for in the goal itself: satisfied, no question.
   const u2 = await start({ app: 'shop', goal: 'bundle, then a visit', subGoals: ['get an individual bundle', 'start a per visit consult'], dryRun: true });
   assert.equal(u2.status, 'planned', JSON.stringify(u2));
+});
+
+test('recall history: a failure in a plan counts against the flow it happened in, not the others', async () => {
+  const { runs } = await collections();
+  const at = (h: number) => new Date(Date.UTC(2026, 10, 30, h));
+  const step = (seq: number, ok = true) => ({ seq, action: 'click', ok, ...(ok ? {} : { error: 'locator matched no elements' }) });
+  const base = { app: 'hist', goal: 'g', events: [], findings: [], sigSequence: [], durationMs: 1 };
+  await runs.insertMany([
+    // a + b: failed in b's second step (seq 4; b starts at 3).
+    { ...base, mode: 'run', status: 'failed', plan: ['a', 'b'], starts: [0, 3], steps: [step(0), step(1), step(2), step(3), step(4, false)], startedAt: at(10) },
+    // c alone passed, on a path nobody accepted; stopped before its commit still counts.
+    { ...base, mode: 'replay', status: 'passed', plan: ['c'], starts: [0], steps: [step(0)], stoppedBefore: 1, accepted: false, startedAt: at(9) },
+    // a + d: stopped before d began, so it says nothing about d.
+    { ...base, mode: 'run', status: 'passed', plan: ['a', 'd'], starts: [0, 2], steps: [step(0)], stoppedBefore: 1, startedAt: at(8) },
+  ] as never[]);
+  const m = (slug: string) => ({ slug, title: slug, kind: 'recording' as const, madeBy: 'user' as const, proven: true, score: 1, destructive: false, requiresSession: false });
+  const [a, b, c, d] = await withHistory('hist', [m('a'), m('b'), m('c'), m('d')]);
+  assert.equal(a!.lastPassed, at(10).toISOString(), "a's part of the failed run passed");
+  assert.equal(a!.lastFailed, undefined);
+  assert.deepEqual(b!.lastFailed, { at: at(10).toISOString(), step: 1, error: 'locator matched no elements' });
+  assert.equal(c!.lastPassed, at(9).toISOString());
+  assert.equal(c!.pathNotAccepted, true);
+  assert.equal(d!.lastPassed, undefined);
+  assert.equal(d!.lastFailed, undefined);
 });

@@ -23,14 +23,16 @@ test('destructive: only a committing action on a committing control', () => {
 test('destructive: every commit step is named, and facts count toward the first', async () => {
   const { commitSteps } = await import('../src/flows/destructive.js');
   const steps = [
-    { action: 'click', name: 'Book', url },
+    { action: 'click', name: 'Reserve', url },
     { action: 'click', name: 'Confirm & Submit', url },
     { action: 'click', name: 'Pay Now', url },
   ];
   assert.equal(flowDestructiveReason(steps), 'step 1: commit-shaped control "Confirm & Submit"; step 2: commit-shaped control "Pay Now"');
   assert.deepEqual(commitSteps(steps).map((c) => c.index), [1, 2]);
-  const facts = new Map([['book', 'booking reserves a real appointment slot']]);
-  assert.deepEqual(commitSteps(steps, facts).map((c) => c.index), [0, 1, 2], 'a fact makes "Book" the first');
+  const facts = new Map([['reserve', 'reserving holds a real appointment slot']]);
+  assert.deepEqual(commitSteps(steps, facts).map((c) => c.index), [0, 1, 2], 'a fact makes "Reserve" the first');
+  assert.match(destructiveReason({ action: 'click', name: 'Book', url })!, /commit-shaped/, 'booking commits a real slot');
+  assert.equal(destructiveReason({ action: 'click', name: 'Booking history', url }), null);
 });
 
 test('a click option stored as a value by older imports: no login value is asked for, and it still forces', async () => {
@@ -223,4 +225,15 @@ test('recall: on a near tie, proven first, then a flow a person recorded ahead o
   assert.deepEqual(rank([m('agent', 0.801, 'agent'), m('user', 0.8, 'user')]).map((f) => f.slug), ['user', 'agent']);
   assert.deepEqual(rank([m('user', 0.8, 'user', false), m('agent', 0.8, 'agent')]).map((f) => f.slug), ['agent', 'user'], 'proven still comes first');
   assert.deepEqual(rank([m('agent', 0.9, 'agent'), m('user', 0.8, 'user')]).map((f) => f.slug), ['agent', 'user'], 'a clearly better match still wins');
+});
+
+test('an old select step that stored its option as a value reference: no login value is asked for, and it picks that option', async () => {
+  const { valueRefsOf, literalValue } = await import('../src/core/recording.js');
+  const { briefStep } = await import('../src/memory/recall.js');
+  const old = { action: 'select' as const, role: 'combobox', name: 'Size', valueRef: "{ label: 'Large' }", url, resolution: 'script-literal' as const };
+  assert.deepEqual(valueRefsOf([old]), []);
+  assert.equal(literalValue(old), 'Large');
+  assert.equal(literalValue({ ...old, valueRef: '{ value: "l" }' }), 'l');
+  assert.equal(literalValue({ ...old, valueRef: 'USER.size' }), undefined, 'a real reference stays one');
+  assert.equal(briefStep(old, 0).value, 'Large');
 });

@@ -14,8 +14,11 @@ remembers. You supply the judgement; it never calls a model.
   like `SECRET.password`; Understudy reads the value from the user's settings
   (`UNDERSTUDY_SECRET_PASSWORD`), or you pass one you fetched yourself in
   `values`.
-- **Destructive flows** (purchases, deletions) are refused unless
-  `allowPurchases`. Start runs with `dryRun: true`.
+- **Destructive flows** (purchases, bookings, deletions) are refused unless
+  `allowPurchases`, or run up to the commit with `stopBeforeCommit`.
+  Start runs with `dryRun: true`.
+- **Recall says when a flow is stale**: its last run failed, or its last pass
+  took a path nobody accepted. Check that step before trusting the flow.
 
 ## The questions a run can ask
 

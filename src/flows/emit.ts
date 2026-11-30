@@ -13,7 +13,7 @@
  */
 
 import type { Flow, Step } from '../store/types.js';
-import { forced, humanUntil, responseCheckOf, valueRefsOf, type ResponseCheck } from '../core/recording.js';
+import { forced, humanUntil, literalValue, responseCheckOf, valueRefsOf, type ResponseCheck } from '../core/recording.js';
 import { urlGlob } from '../core/replay.js';
 import { valueEnvName } from '../store/settings.js';
 
@@ -94,7 +94,8 @@ function assertion(s: Step, loc: string, value: string, pw: boolean, warn: (w: s
 
 /** `r => r.url().includes('/api/visits') && r.request().method() === 'POST' && r.status() === 201` */
 function responsePredicate(c: ResponseCheck): string {
-  const url = c.url.includes('*') ? `/${urlGlob(c.url).source}/.test(r.url())` : `r.url().includes(${quote(c.url)})`;
+  const url = c.regexFlags !== undefined ? `/${c.url}/${c.regexFlags}.test(r.url())`
+    : c.url.includes('*') ? `/${urlGlob(c.url).source}/.test(r.url())` : `r.url().includes(${quote(c.url)})`;
   return `(r) => ${[url, c.method && `r.request().method() === ${quote(c.method)}`, c.status !== undefined && `r.status() === ${c.status}`].filter(Boolean).join(' && ')}`;
 }
 
@@ -109,7 +110,7 @@ function playwrightResponseCheck(c: ResponseCheck, name: string): string[] {
 }
 
 function cypressIntercept(c: ResponseCheck, name: string): string {
-  const url = c.url.includes('*') ? quote(c.url) : `new RegExp(${quote(c.url.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))})`;
+  const url = c.regexFlags !== undefined ? `/${c.url}/${c.regexFlags}` : c.url.includes('*') ? quote(c.url) : `new RegExp(${quote(c.url.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))})`;
   return `cy.intercept({ ${c.method ? `method: ${quote(c.method)}, ` : ''}url: ${url} }).as(${quote(name)});`;
 }
 
@@ -166,7 +167,7 @@ export function emitFlow(flow: Flow, framework: Framework = 'playwright-ts'): Em
     const pageLevel = ['goto', 'wait_url', 'wait_text', 'wait_response', 'human'].includes(s.action) || (s.action === 'assert' && s.hints?.assert === 'title');
     const loc = pageLevel ? '' : narrow(s, pw ? playwrightLocator(s, warn) : cypressLocator(s, warn), pw, warn);
     const ref = valueRefsOf([s])[0];
-    const value = ref ? (required.add(ref), envName(ref).replace(/^UNDERSTUDY_/, '')) : quote(s.value ?? (s.action === 'goto' ? s.url : ''));
+    const value = ref ? (required.add(ref), envName(ref).replace(/^UNDERSTUDY_/, '')) : quote(literalValue(s) ?? (s.action === 'goto' ? s.url : ''));
 
     // Both frameworks spell it the same way.
     const force = forced(s) ? '{ force: true }' : '';

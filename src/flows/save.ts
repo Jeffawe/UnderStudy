@@ -318,7 +318,7 @@ const ADDABLE: Record<string, readonly string[]> = {
   // A check of what the page shows — how a flow should end. Addressed by
   // role + name, which is a look, not a click.
   assert: ['assert'],
-  wait_response: ['method', 'status', 'field', 'equals', 'above'],
+  wait_response: ['method', 'status', 'field', 'equals', 'above', 'urlRegex', 'urlFlags'],
   wait_url: [],
   wait_text: [],
 };

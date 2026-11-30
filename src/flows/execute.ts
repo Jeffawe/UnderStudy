@@ -15,6 +15,7 @@ import { valueRefsOf, type RawRecording } from '../core/recording.js';
 import { replay, type ReplayOptions, type ReplayResult } from '../core/replay.js';
 import { foldLessons, lessonsFor } from '../memory/notes.js';
 import { valuesFromEnv, valueEnvNames, reloadEnvFiles, writableEnvFile } from '../store/settings.js';
+import { timeoutFor } from '../store/app-settings.js';
 
 /** A login value a recording needs, and where it may be set. */
 export interface MissingValue {
@@ -73,6 +74,8 @@ export interface ExecuteOptions {
   onStuck?: (stuck: StuckStep) => Promise<'done' | 'abort'>;
   /** Read the last page into `result.endChecks`, after a full pass. */
   endChecks?: boolean;
+  /** How long a step may wait. Default: the app's setting, else UNDERSTUDY_TIMEOUT_MS, else replay's 10 s. */
+  timeoutMs?: number;
 }
 
 /** A step that failed, put to a person who can see the browser. */
@@ -139,8 +142,10 @@ export async function execute(recording: RawRecording, opts: ExecuteOptions = {}
   const forPerson = Boolean(opts.onHuman) && recording.events.some((e) => e.action === 'human') && process.env.UNDERSTUDY_HEADLESS !== '1';
   const headed = Boolean(opts.headed) || forPerson;
   const onStuck = opts.onStuck;
+  const timeoutMs = opts.timeoutMs ?? (await timeoutFor(app));
   const result = await replay(recording, {
     values,
+    ...(timeoutMs !== undefined ? { timeoutMs } : {}),
     ...(storageState ? { storageState } : {}),
     ...(headed ? { headless: false } : {}),
     ...(opts.onHuman ? { onHuman: opts.onHuman } : {}),

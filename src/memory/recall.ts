@@ -15,11 +15,11 @@
  * Either way, a goal that IS a flow's name or slug matches exactly.
  */
 
-import type { Cutoffs, Flow, Note } from '../store/types.js';
+import type { Cutoffs, Flow, Note, Step } from '../store/types.js';
 import { collections, vectorSearch } from '../store/db.js';
 import { embed, embedderConfig, VOYAGE_DEFAULT, type EmbedderConfig } from '../store/embed.js';
 import { valuesFromEnv, valueEnvNames } from '../store/settings.js';
-import { valueRefsOf } from '../core/recording.js';
+import { describeResponse, forced, humanUntil, literalValue, responseCheckOf, valueRefsOf } from '../core/recording.js';
 
 export interface FlowMatch {
   slug: string;
@@ -38,6 +38,12 @@ export interface FlowMatch {
   score: number;
   destructive: boolean;
   requiresSession: boolean;
+  /** When a run last got through this flow (up to its commit counts). */
+  lastPassed?: string;
+  /** When a run last failed inside this flow, and at which of its steps. */
+  lastFailed?: { at: string; step: number; error?: string };
+  /** Its newest pass took a changed path that nobody has accepted yet. */
+  pathNotAccepted?: true;
 }
 
 /** One step of the flow to run, in a form an agent can drive from directly. */
@@ -46,15 +52,91 @@ export interface BriefStep {
   action: string;
   role?: string;
   name?: string;
-  /** How to find it when there's no role + name. */
+  /** The name must match exactly. */
+  exact?: boolean;
+  /** Also tells apart elements that share a role and name. */
   testId?: string;
+  /** The attribute holding the test id, when it was recorded (`data-test`, …). */
+  testIdAttr?: string;
+  /** How to find it when there's no role + name, or test id. */
   css?: string;
+  /** The iframe it's in: matches the end of the frame's name, or part of its address. */
+  frameHint?: string;
   /** Which of several matching elements (0-based). */
   nth?: number;
   /** A literal value to type or select, or the address for a goto. */
   value?: string;
   /** A login value that was never stored — see `needs` for where it is. */
   placeholder?: string;
+  /**
+   * The rest of what replay reads, under the stored names: how to match (`by`,
+   * `scope`, `hasText`, `nameRegex`, `force`), what an `assert` checks, when a
+   * `human` step is done (`untilText`, …), what a `wait_response` expects.
+   */
+  hints?: Record<string, unknown>;
+}
+
+/** Hints that aren't for whoever drives the step: `nth` has its own field, the others are bookkeeping. */
+const NOT_BRIEF = new Set(['nth', 'inputType', 'seamGapBefore', 'unparsedChainStep']);
+
+/**
+ * Pure: a stored step as an agent gets it. Short — css is left out when there's
+ * a better way to find the element — but nothing that changes which element is
+ * meant, or what counts as passing, may be dropped.
+ */
+export function briefStep(s: Step, n: number): BriefStep {
+  const nth = typeof s.hints?.nth === 'number' ? s.hints.nth : undefined;
+  const addressed = Boolean(s.role && s.name);
+  const hints = Object.fromEntries(Object.entries(s.hints ?? {}).filter(([k]) => !NOT_BRIEF.has(k)));
+  // Older flows carry `{ force: true }` as a click's valueRef; it is not a login value.
+  if (forced(s)) hints.force = true;
+  const placeholder = valueRefsOf([s])[0];
+  return {
+    n, action: s.action,
+    ...(s.role ? { role: s.role } : {}), ...(s.name ? { name: s.name } : {}),
+    ...(s.exact ? { exact: true } : {}),
+    ...(s.testId ? { testId: s.testId, ...(s.testIdAttr ? { testIdAttr: s.testIdAttr } : {}) } : {}),
+    ...(!addressed && !s.testId && s.css ? { css: s.css } : {}),
+    ...(s.frameHint ? { frameHint: s.frameHint } : {}),
+    ...(nth !== undefined ? { nth } : {}),
+    ...(placeholder ? { placeholder } : literalValue(s) !== undefined ? { value: literalValue(s)! } : s.action === 'goto' ? { value: s.url } : {}),
+    ...(Object.keys(hints).length ? { hints } : {}),
+  };
+}
+
+/** Pure: a brief step as one line for a person (`recall --steps`), leaving nothing in it out. */
+export function stepLine(s: BriefStep): string {
+  const h = s.hints ?? {};
+  const text = (v: unknown, regex: unknown, flags: unknown) => (regex ? `/${String(v)}/${String(flags ?? '')}` : `"${String(v)}"`);
+
+  const name = s.name === undefined ? undefined : text(s.name, h.nameRegex, h.nameFlags);
+  const target = [
+    s.role,
+    // With no role, say what the name is looked up as: a placeholder, a label, plain text…
+    name !== undefined && (s.role ? name : `${String(h.by ?? 'text')} ${name}`),
+    s.testId && `[${s.testIdAttr ?? 'test id'} ${s.testId}]`,
+    s.css && `[${s.css}]`,
+    h.hasText !== undefined && `with text ${text(h.hasText, h.hasTextRegex, h.hasTextFlags)}`,
+    Array.isArray(h.scope) && `inside ${h.scope.join(' >> ')}`,
+    s.frameHint && `in frame ${s.frameHint}`,
+    s.nth !== undefined && `(#${s.nth})`,
+    s.exact && '(exact)',
+    h.force === true && '(forced)',
+  ];
+
+  const response = s.action === 'wait_response' ? responseCheckOf(s.value, h) : undefined;
+  const until = s.action === 'human' ? humanUntil(s) : undefined;
+  const expects = [
+    s.action === 'assert' && String(h.assert ?? 'visible'),
+    s.placeholder ? `= <${s.placeholder}>`
+      : response ? describeResponse(response)
+        : s.value !== undefined && `= ${text(s.value, h.valueRegex ?? h.urlRegex, h.valueFlags ?? h.urlFlags)}`,
+    until?.url && `until the address matches "${until.url}"`,
+    until?.text && `until the page shows "${until.text}"`,
+    until?.response && `until ${describeResponse(until.response)}`,
+  ];
+
+  return [`${String(s.n).padStart(3)}  ${s.action.padEnd(7)}`, ...target, ...expects].filter(Boolean).join(' ').trimEnd();
 }
 
 /** A login value the flow needs: where it's set, and whether it is — never the value. */
@@ -189,27 +271,83 @@ export function rank(matches: FlowMatch[]): FlowMatch[] {
   return [...matches].sort((a, b) => (Math.abs(a.score - b.score) <= TIE ? Number(b.proven) - Number(a.proven) || Number(b.madeBy === 'user') - Number(a.madeBy === 'user') || b.score - a.score : b.score - a.score));
 }
 
-/** The verdict's reason, plus a warning when the flow it picked may not work. */
-const withProven = (why: string, best: FlowMatch | undefined) =>
-  best && !best.proven ? `${why} — but '${best.slug}' is unproven (${best.unprovenBecause ?? 'no passing run yet'}), so it may not work; a passing run proves it` : why;
+/** `3 days ago`, `5 hours ago` — for a person reading `why`. */
+function ago(iso: string, now = Date.now()): string {
+  const mins = Math.max(0, Math.round((now - Date.parse(iso)) / 60_000));
+  if (mins < 60) return `${mins} min ago`;
+  const hours = Math.round(mins / 60);
+  if (hours < 48) return `${hours} hour${hours === 1 ? '' : 's'} ago`;
+  return `${Math.round(hours / 24)} days ago`;
+}
+
+/**
+ * The verdict's reason, plus a warning when the flow it picked may not work:
+ * unproven, its last run failed, or it last passed on a path nobody accepted.
+ * A confident match on a stale flow is the most misleading thing recall can say.
+ */
+export function withWarnings(why: string, best: FlowMatch | undefined, now = Date.now()): string {
+  if (!best) return why;
+  if (!best.proven) return `${why} — but '${best.slug}' is unproven (${best.unprovenBecause ?? 'no passing run yet'}), so it may not work; a passing run proves it`;
+  const failed = best.lastFailed;
+  if (failed && (!best.lastPassed || failed.at > best.lastPassed)) {
+    const passed = best.lastPassed ? `; it last passed ${ago(best.lastPassed, now)}` : '';
+    return `${why} — but its last run failed ${ago(failed.at, now)}, at its step ${failed.step}${failed.error ? ` (${failed.error})` : ''}${passed}. The app may have changed: check that step before trusting it`;
+  }
+  if (best.pathNotAccepted) return `${why} — but its last pass took a changed path nobody has accepted yet (see understudy_findings, flow_drift)`;
+  return why;
+}
+
+/** How many recent runs to read history from, across the matched flows. */
+const HISTORY_RUNS = 200;
+
+/**
+ * Each flow's last pass and last failure, from recent runs. A run of a plan
+ * counts for a flow only if it got to that flow: a failure is the flow's when
+ * the first failed step is inside its steps (`starts`), and a pass up to a
+ * commit counts, since that is all a commit-shaped flow is ever run to.
+ */
+export async function withHistory(app: string, matches: FlowMatch[]): Promise<FlowMatch[]> {
+  if (!matches.length) return matches;
+  const slugs = matches.map((m) => m.slug);
+  const { runs } = await collections();
+  const recent = await runs
+    .find(
+      { app, plan: { $in: slugs }, mode: { $in: ['replay', 'run'] }, status: { $in: ['passed', 'failed'] } },
+      { projection: { plan: 1, starts: 1, status: 1, steps: 1, stoppedBefore: 1, accepted: 1, startedAt: 1 } },
+    )
+    .sort({ startedAt: -1 })
+    .limit(HISTORY_RUNS)
+    .toArray();
+
+  const seen = new Map<string, Pick<FlowMatch, 'lastPassed' | 'lastFailed' | 'pathNotAccepted'>>();
+  for (const run of recent) {
+    const at = run.startedAt.toISOString();
+    const failedStep = run.status === 'failed' ? run.steps.find((s) => !s.ok) : undefined;
+    for (const [i, slug] of run.plan.entries()) {
+      if (!slugs.includes(slug)) continue;
+      const start = run.starts?.[i] ?? 0;
+      const end = run.starts?.[i + 1] ?? Infinity;
+      const h = seen.get(slug) ?? {};
+      if (run.stoppedBefore !== undefined && run.stoppedBefore < start) continue; // stopped before it began
+      if (failedStep && failedStep.seq < start) continue; // never got to it
+      if (failedStep && failedStep.seq < end) {
+        h.lastFailed ??= { at, step: failedStep.seq - start, ...(failedStep.error ? { error: failedStep.error.split('\n')[0]!.slice(0, 160) } : {}) };
+      } else if (!h.lastPassed) {
+        h.lastPassed = at;
+        if (run.accepted === false) h.pathNotAccepted = true;
+      }
+      seen.set(slug, h);
+    }
+  }
+  return matches.map((m) => ({ ...m, ...seen.get(m.slug) }));
+}
 
 /** The best flow's steps and the login values they need, for an agent driving it itself. */
 async function plan(app: string, slug: string): Promise<Pick<Recall, 'steps' | 'needs'>> {
   const { flows } = await collections();
   const flow = await flows.findOne({ app, slug }, { projection: { steps: 1 } });
   if (!flow) return {};
-  const steps: BriefStep[] = flow.steps.map((s, n) => {
-    const nth = typeof s.hints?.nth === 'number' ? (s.hints.nth as number) : undefined;
-    const addressed = Boolean(s.role && s.name);
-    return {
-      n, action: s.action,
-      ...(s.role ? { role: s.role } : {}), ...(s.name ? { name: s.name } : {}),
-      ...(!addressed && s.testId ? { testId: s.testId } : {}),
-      ...(!addressed && !s.testId && s.css ? { css: s.css } : {}),
-      ...(nth !== undefined ? { nth } : {}),
-      ...(s.valueRef ? { placeholder: s.valueRef } : s.value !== undefined ? { value: s.value } : s.action === 'goto' ? { value: s.url } : {}),
-    };
-  });
+  const steps = flow.steps.map(briefStep);
   const refs = valueRefsOf(flow.steps);
   const found = valuesFromEnv(refs, app);
   const needs = refs.map((placeholder) => ({ placeholder, readFrom: valueEnvNames(placeholder, app), set: placeholder in found }));
@@ -232,8 +370,8 @@ export async function recall(app: string, goal: string, opts: { limit?: number; 
     { projection: { embedding: 0, steps: 0 } },
   );
   if (exact) {
-    const best = toMatch(exact, 1);
-    return { goal, method: 'exact', verdict: 'known', best, why: withProven('named exactly', best), flows: [best], notes: [], ...(opts.withSteps ? await plan(app, best.slug) : {}) };
+    const [best] = await withHistory(app, [toMatch(exact, 1)]) as [FlowMatch];
+    return { goal, method: 'exact', verdict: 'known', best, why: withWarnings('named exactly', best), flows: [best], notes: [], ...(opts.withSteps ? await plan(app, best.slug) : {}) };
   }
 
   // 2. By meaning, if there's a model.
@@ -245,10 +383,10 @@ export async function recall(app: string, goal: string, opts: { limit?: number; 
       vectorSearch(c.notes, app, vector!, { limit }),
       cutoffsFor(app, cfg),
     ]);
-    const matches = rank(flows.map((f) => toMatch(f, f.score)));
+    const matches = await withHistory(app, rank(flows.map((f) => toMatch(f, f.score))));
     const judged = judge(matches.map((m) => m.score), rule);
     const { verdict } = judged;
-    let why = verdict === 'known' ? withProven(judged.why, matches[0]) : judged.why;
+    let why = verdict === 'known' ? withWarnings(judged.why, matches[0]) : judged.why;
     if (rule.source === 'uncalibrated' && matches.length) {
       why += ` (cutoffs not fitted for ${cfg.model} — run: understudy calibrate ${app})`;
     }
@@ -265,10 +403,10 @@ export async function recall(app: string, goal: string, opts: { limit?: number; 
   const matches = all
     .map((f) => toMatch(f as Flow, wordScore(goal, f as Flow)))
     .filter((m) => m.score > 0);
-  const ranked = rank(matches).slice(0, limit);
+  const ranked = await withHistory(app, rank(matches).slice(0, limit));
   const { verdict, why } = judge(ranked.map((m) => m.score), WORDS);
   return {
-    goal, method: 'words', verdict, why: verdict === 'known' ? withProven(why, ranked[0]) : why, flows: ranked, notes: [],
+    goal, method: 'words', verdict, why: verdict === 'known' ? withWarnings(why, ranked[0]) : why, flows: ranked, notes: [],
     ...(verdict === 'known' ? { best: ranked[0]!, ...(opts.withSteps ? await plan(app, ranked[0]!.slug) : {}) } : {}),
   };
 }
