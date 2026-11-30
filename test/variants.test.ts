@@ -103,9 +103,11 @@ test('a variant is saved beside the main flow, never over it; recall and runs wi
 
   const plain = await recall('shop', 'open-my-page', { withSteps: true });
   assert.equal(plain.best?.variant, undefined);
+  assert.deepEqual(plain.best?.variants, ['feature/cart'], 'without asking, it says a branch has its own copy');
   assert.equal(plain.steps?.[4]?.name, 'Profile');
   const onBranch = await recall('shop', 'open-my-page', { withSteps: true, variant: 'feature/cart' });
   assert.equal(onBranch.best?.variant, 'feature/cart');
+  assert.equal(onBranch.best?.variants, undefined, 'the copy asked for is not listed again');
   assert.equal(onBranch.steps?.[4]?.name, 'Cart');
   assert.equal((await resolveFlow('shop', 'open-my-page', 'pr-999'))?.variant, undefined, 'a variant with no copy gets the main flow');
 

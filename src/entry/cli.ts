@@ -717,7 +717,7 @@ function printRecall(r: Recall, showSteps = false) {
     console.log('flows');
     for (const f of r.flows) {
       const failedLast = f.lastFailed && (!f.lastPassed || f.lastFailed.at > f.lastPassed);
-      const marks = [f.proven === false && 'UNPROVEN', failedLast && 'LAST RUN FAILED', f.pathNotAccepted && 'path not accepted', f.destructive && 'DESTRUCTIVE', f.requiresSession && 'needs session', f.kind === 'segment' && 'segment'].filter(Boolean).join(', ');
+      const marks = [f.variants?.length && `variants: ${f.variants.join(', ')}`, f.proven === false && 'UNPROVEN', failedLast && 'LAST RUN FAILED', f.pathNotAccepted && 'path not accepted', f.destructive && 'DESTRUCTIVE', f.requiresSession && 'needs session', f.kind === 'segment' && 'segment'].filter(Boolean).join(', ');
       console.log(`  ${f.score.toFixed(3)}  ${f.slug.padEnd(32)} ${f.title}${marks ? `  [${marks}]` : ''}`);
     }
   }

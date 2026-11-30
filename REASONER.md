@@ -65,7 +65,8 @@ Then, mid-run, with the browser open:
   own copy of each flow it changes, and never touches the main flow. When the
   branch merges, ask the user, then `understudy_save { flow, variant,
   promote: true }`. Recall shows what a variant changed (`differsFromMain`);
-  `drop: true` deletes a copy.
+  `drop: true` deletes a copy. A flow listing `variants` has branch copies:
+  ask the user if the run is for one.
 - **Distilling** names a flow and splits it into reusable segments. **Ask the
   user before each one**; any flow may be distilled. Refer to steps by index
   only; preconditions are exactly `"authenticated"` or `"not authenticated"`;

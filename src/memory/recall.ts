@@ -48,6 +48,8 @@ export interface FlowMatch {
   lastFailed?: { at: string; step: number; error?: string };
   /** Its newest pass took a changed path that nobody has accepted yet. */
   pathNotAccepted?: true;
+  /** Branches with their own copy of this flow — other than the one asked for. Pass one as `variant` to use it. */
+  variants?: string[];
 }
 
 /** One step of the flow to run, in a form an agent can drive from directly. */
@@ -354,6 +356,25 @@ export async function withHistory(app: string, matches: FlowMatch[], variant?: s
   return matches.map((m) => ({ ...m, ...seen.get(m.slug) }));
 }
 
+/**
+ * Name the branches that have their own copy of each matched flow, so an
+ * agent that didn't ask for a variant still learns one exists — and can ask
+ * the user whether the run is for that branch.
+ */
+async function withVariantNames(app: string, r: Recall, asked?: string): Promise<Recall> {
+  if (!r.flows.length) return r;
+  const { flows } = await collections();
+  const copies = await flows
+    .find({ app, slug: { $in: r.flows.map((f) => f.slug) }, variant: { $exists: true, ...(asked ? { $ne: asked } : {}) } }, { projection: { slug: 1, variant: 1 } })
+    .toArray();
+  if (!copies.length) return r;
+  const named = (m: FlowMatch): FlowMatch => {
+    const v = copies.filter((c) => c.slug === m.slug).map((c) => c.variant!).sort();
+    return v.length ? { ...m, variants: v } : m;
+  };
+  return { ...r, flows: r.flows.map(named), ...(r.best ? { best: named(r.best) } : {}) };
+}
+
 /** The best flow's steps and the login values they need, for an agent driving it itself. */
 async function plan(app: string, slug: string, variant?: string): Promise<Pick<Recall, 'steps' | 'needs'>> {
   const flow = await resolveFlow(app, slug, variant);
@@ -371,7 +392,8 @@ async function plan(app: string, slug: string, variant?: string): Promise<Pick<R
  * for the planner, which only needs to know which flow.
  */
 export async function recall(app: string, goal: string, opts: { limit?: number; withSteps?: boolean; variant?: string } = {}): Promise<Recall> {
-  const r = await recallFlows(app, goal, opts);
+  const found = await recallFlows(app, goal, opts);
+  const r = await withVariantNames(app, found, opts.variant);
   if (!r.best) return r;
   const flow = await resolveFlow(app, r.best.slug, r.best.variant);
   const changed = flow ? await flowPagesChanged(app, flow, r.best.lastPassed) : [];
