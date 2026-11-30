@@ -15,6 +15,7 @@
  *   understudy_save            prove a recording by replaying it, then keep it as a flow (or prove a saved one)
  *   understudy_app             an app's settings — e.g. keep email fields as placeholders
  *   understudy_calibrate       fit when recall calls a goal known, for one app and embedding model
+ *   understudy_session         explore in a browser Understudy drives; keep what worked as a flow
  *
  * Long-lived: reconnect (/mcp) after changing the source.
  */
@@ -31,7 +32,9 @@ import { acceptPaths } from '../flows/runs.js';
 import { collections } from '../store/db.js';
 import { startExtensionRecorder, extensionDir, type ExtensionRecorder } from '../adapters/recorder/extension.js';
 import { saveRecording, loadRecording, recordingPath } from '../core/recording-store.js';
-import { editFlow, proveAndSave, proveFlow } from '../flows/save.js';
+import { editFlow, proveAndSave, proveFlow, type SaveOutcome } from '../flows/save.js';
+import type { RawRecording } from '../core/recording.js';
+import { startSession, step as sessionStep, look as sessionLook, saveSession, closeSession, closeAllSessions } from '../flows/session.js';
 import type { Flow } from '../store/types.js';
 import type { EndCheck } from '../core/replay.js';
 import { MissingValuesError } from '../flows/execute.js';
@@ -381,6 +384,13 @@ server.registerTool('understudy_save', {
     if (e instanceof MissingValuesError) return { saved: false, ...missingValues(e, { tool: 'understudy_save', hash, name }) };
     throw e;
   }
+  return savedReport(a.app, rec, out, { madeBy, dropped, ...(a.script ? {} : { droppedUploads: finished.get(a.app)?.droppedUploads ?? 0 }) });
+}));
+
+/** What a save tells the agent — for `understudy_save` and a session's save alike. */
+function savedReport(app: string, rec: RawRecording, out: SaveOutcome, extra: { madeBy: 'user' | 'agent'; dropped?: string[]; droppedUploads?: number }) {
+  const { madeBy, dropped = [] } = extra;
+  const hash = rec.hash;
   const r = out.proven?.result;
   const base = {
     recording: hash,
@@ -392,7 +402,7 @@ server.registerTool('understudy_save', {
       failedSteps: r.steps.filter((s) => !s.ok).map((s) => ({ seq: s.seq, action: s.action, error: s.error, ...(s.saw ? { saw: s.saw } : {}) })),
       signIn: out.proven!.signIn,
     } : { replayed: false }),
-    ...(finished.get(a.app)?.droppedUploads ? { droppedUploads: finished.get(a.app)!.droppedUploads } : {}),
+    ...(extra.droppedUploads ? { droppedUploads: extra.droppedUploads } : {}),
   };
   if (!out.saved) return { saved: false, ...base, why: 'it did not replay cleanly, so it was not kept. Fix the step, or pass verify: false to keep it unproven.' };
   return {
@@ -407,7 +417,7 @@ server.registerTool('understudy_save', {
     ...(out.run ? { findings: out.run.findings.map((f) => f.statement) } : {}),
     ...(out.placeholders.converted.length ? { placeholders: out.placeholders.converted } : {}),
   };
-}));
+}
 
 /** understudy_save with `flow`: prove a saved flow — up to its commit, if it has one. Records the run. */
 async function proveSaved(app: string, slug: string, a: { values?: Record<string, string> | undefined }) {
@@ -452,6 +462,45 @@ function provenUpTo(flow: Flow) {
   };
 }
 
+server.registerTool('understudy_session', {
+  description: [
+    'Explore an app in a browser Understudy drives, and keep what worked as a flow, instead of writing throwaway scripts.',
+    'do: start {app, url} or {app, flow, upTo} (runs a saved flow first; to repair one, it stops where it fails), step {step}, look {within?}, save {name, keep?}, close.',
+    'A step is a stored step, e.g. {"action":"click","role":"button","name":"Next"}; a password is valueRef "SECRET.password".',
+    'step returns what changed; look, the page\'s controls (no field values). save proves the kept steps in a fresh browser, up to a commit. A commit step needs allowPurchases.',
+  ].join(' '),
+  inputSchema: {
+    do: z.enum(['start', 'step', 'look', 'save', 'close']),
+    session: z.string().optional(), app: z.string().optional(),
+    url: z.string().optional(), flow: z.string().optional(),
+    upTo: z.number().int().min(0).optional(),
+    headed: z.boolean().optional(), allowPurchases: z.boolean().optional(),
+    values: z.record(z.string(), z.string()).optional().describe('Login values, as for run.'),
+    step: z.record(z.string(), z.unknown()).optional(),
+    within: z.string().optional(), name: z.string().optional(),
+    keep: z.array(z.number().int().min(0)).optional().describe('Session step numbers, in order. Default: every step that worked.'),
+    intent: z.string().optional(), slug: z.string().optional(),
+  },
+}, (a) => wrap(async () => {
+  const need = <T>(v: T | undefined, what: string): T => {
+    if (v === undefined) throw new Error(`${a.do} needs ${what}`);
+    return v;
+  };
+  switch (a.do) {
+    case 'start':
+      return startSession(defined({
+        app: need(a.app, 'app'), url: a.url, flow: a.flow, upTo: a.upTo, headed: a.headed, values: a.values, allowPurchases: a.allowPurchases,
+      }));
+    case 'step': return sessionStep(need(a.session, 'session'), need(a.step, 'step'));
+    case 'look': return sessionLook(need(a.session, 'session'), a.within);
+    case 'save': {
+      const { recording: rec, out } = await saveSession(need(a.session, 'session'), defined({ name: need(a.name, 'name'), keep: a.keep, intent: a.intent, slug: a.slug }));
+      return savedReport(rec.appSlug, rec, out, { madeBy: 'agent' });
+    }
+    case 'close': return closeSession(need(a.session, 'session'));
+  }
+}));
+
 server.registerTool('understudy_app', {
   description: 'An app\'s settings. placeholders ["email"] keeps email addresses out of memory: they become placeholders, and the values move to the user\'s env file. timeoutMs: how long a step may wait (default 10000).',
   inputSchema: {
@@ -477,5 +526,9 @@ server.registerTool('understudy_calibrate', {
   goals: { known: (known ?? []).flatMap((k) => k.goals.map((goal) => ({ flow: k.flow, goal }))), unknown: unknown ?? [] },
   ...(dryRun ? { dryRun } : {}),
 })));
+
+// Each open session is a browser: close them when the client goes.
+for (const signal of ['SIGINT', 'SIGTERM'] as const) process.once(signal, () => { void closeAllSessions().finally(() => process.exit(0)); });
+process.stdin.once('end', () => { void closeAllSessions(); });
 
 await server.connect(new StdioServerTransport());

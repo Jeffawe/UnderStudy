@@ -50,11 +50,11 @@ after(async () => {
 
 const text = (r: unknown) => ((r as { content: { text: string }[] }).content[0]!.text);
 
-test('eleven tools and short instructions — every session pays for them', async () => {
+test('twelve tools and short instructions — every session pays for them', async () => {
   const { tools } = await client.listTools();
   assert.deepEqual(tools.map((t) => t.name).sort(), [
     'understudy_answer', 'understudy_app', 'understudy_calibrate', 'understudy_distill', 'understudy_findings', 'understudy_recall', 'understudy_record',
-    'understudy_remember', 'understudy_run', 'understudy_save', 'understudy_save_distilled',
+    'understudy_remember', 'understudy_run', 'understudy_save', 'understudy_save_distilled', 'understudy_session',
   ]);
   const total = tools.reduce((n, t) => n + (t.description?.length ?? 0) + JSON.stringify(t.inputSchema).length, 0);
   assert.ok(total < 11000, `tool definitions are ${total} chars — keep them lean`);
@@ -301,4 +301,21 @@ test('wait for the visit', async ({ page }) => {
     shop.set({ approved: false });
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+test('a session over MCP: start, a step that says what changed, look, close', { timeout: 60_000 }, async () => {
+  const call = async (args: Record<string, unknown>) => {
+    const r = await client.callTool({ name: 'understudy_session', arguments: args });
+    assert.notEqual(r.isError, true, text(r));
+    return JSON.parse(text(r));
+  };
+  const started = await call({ do: 'start', app: 'shop', url: `${shop.url}intake` });
+  assert.ok(started.page.controls.includes('button "Continue" [disabled]'), started.page.controls.join('\n'));
+  const yes = await call({ do: 'step', session: started.session, step: { action: 'check', role: 'radio', name: 'Yes' } });
+  assert.ok(yes.appeared.some((c: string) => c.includes('Which bundle?')), JSON.stringify(yes));
+  const seen = await call({ do: 'look', session: started.session, within: 'bundle' });
+  assert.equal(seen.steps.length, 2);
+  assert.deepEqual(await call({ do: 'close', session: started.session }), { closed: true });
+  const missing = await client.callTool({ name: 'understudy_session', arguments: { do: 'step', step: { action: 'click' } } });
+  assert.match(text(missing), /step needs session/);
 });

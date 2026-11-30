@@ -5,6 +5,13 @@ What changed in each release of `@jeffawe/understudy`. Newest first.
 ## Unreleased
 
 ### Added
+- **Agent sessions.** `understudy_session` lets an agent explore an app in a
+  browser Understudy drives, instead of writing throwaway scripts. `step` runs
+  one step and says what changed: controls that appeared, went or changed
+  state, the address, API calls and errors. `look` lists the page's controls
+  with no field values. `save` keeps the steps that worked, proven by a
+  replay in a fresh browser. Starting along a saved flow (`flow`, `upTo`)
+  stops at the step that fails, which is how a stale flow gets repaired.
 - **Run up to the commit.** `understudy_run { stopBeforeCommit: true }` and
   `--until-commit` run a flow or plan that would buy or book something, up to
   that step. The step's control is checked, and never pressed.

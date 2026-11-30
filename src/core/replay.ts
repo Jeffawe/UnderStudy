@@ -756,115 +756,116 @@ function valueFor(event: RawEvent, values: Record<string, string>): string | und
   return values[event.valueRef];
 }
 
-export async function replay(
-  recording: RawRecording,
-  opts: ReplayOptions = {},
-): Promise<ReplayResult> {
-  const {
-    values = {}, headless = true, timeoutMs = 10_000, captureBodies = true, visualCheck,
-    onDecision, lessonsFor, storageState, prelude, onHandoff, budget, stopBefore, onHuman,
-  } = opts;
-  let stoppedBefore: number | undefined;
-  const maxAttempts = Math.max(1, budget?.stepAttempts ?? 1);
-  const handoffs: HandoffRecord[] = [];
-  const escalations: Escalation[] = [];
-  const visualChecks: VisualCheck[] = [];
+/** Where one step sits, for the parts of running it that depend on its neighbours. */
+export interface StepContext {
+  /** A prelude step: how the run got to the start, not part of the path. */
+  prelude?: boolean;
+  /** Stop before this step: look at its control, don't use it (see ReplayOptions.stopBefore). */
+  holding?: boolean;
+  /** The pages the steps either side expect — landing on one is a step out of phase, not a surprise. */
+  neighbours?: (string | undefined)[];
+}
 
-  // OWNERSHIP IS THE CALLER'S, NOT THE LEASE'S. A lease handed in belongs to
-  // whoever opened it and may well be replayed into again — closing it here
-  // would tear down the context a prelude just walked, one line before the
-  // recorder was going to capture from it.
-  const ownsLease = !opts.lease;
-  const lease = opts.lease ?? await openLease({ headless, ...(storageState ? { storageState } : {}) });
-  const page = lease.page;
-
-  const steps: StepOutcome[] = [];
-  const sigSequence: string[] = [];
-  const signals: CapturedSignal[] = [];
-  const startedAt = Date.now();
-
-  // `currentStep` is what turns a pile of console noise into evidence: it is
-  // the correlation between a signal and the intent that was executing when it
-  // fired. A 500 is interesting; a 500 *during checkout* is a finding.
-  let currentStep = -1;
+/**
+ * Runs steps, one at a time, on one page — what replay walks a recording with,
+ * and what an agent's session drives step by step. ONE executor: a step an
+ * agent tries in a session behaves exactly as it will when the saved flow is
+ * replayed.
+ *
+ * Owns what the steps share: the console, error, request and response logs
+ * (each tagged with the step it happened during), the page fingerprints seen,
+ * and which route the last step left the page on.
+ */
+export class Stepper {
+  readonly page: Page;
+  readonly signals: CapturedSignal[] = [];
+  readonly sigSequence: string[] = [];
+  readonly escalations: Escalation[] = [];
+  readonly visualChecks: VisualCheck[] = [];
+  readonly responses: ResponseLog;
+  /** The step running now, so a signal says which one it happened during. */
+  currentStep = -1;
   /** The last step that did something, so a wait only counts what came after it. */
-  let lastActionSeq = -1;
-
-  // EVERY RESPONSE IS LOGGED, not just the ones a wait is waiting on now. The
-  // click that triggers `POST /api/visits` usually gets its answer before the
-  // wait step after it even starts; a wait that only listened from then on
-  // would miss it every time.
-  const checks = [
-    ...recording.events.filter((e) => e.action === 'wait_response').map((e) => responseCheckOf(e.value, e.hints)),
-    ...recording.events.filter((e) => e.action === 'human').map((e) => humanUntil(e)?.response),
-  ].filter((c): c is ResponseCheck => Boolean(c?.field));
-  const responses = new ResponseLog((url) => checks.some((c) => urlMatches(c, url)));
+  lastActionSeq = -1;
   /** Route of the page we are on, so a lesson can be scoped to one page. */
-  let lastPattern: string | undefined;
+  lastPattern: string | undefined;
+  private readonly maxAttempts: number;
 
-  page.on('console', (msg) => {
-    if (msg.type() !== 'error' && msg.type() !== 'warning') return;
-    signals.push({ kind: 'console', level: msg.type() === 'error' ? 'error' : 'warning', duringStep: currentStep, text: msg.text().slice(0, 500) });
-  });
+  /**
+   * `events` are the steps it will run, when known, so the responses a wait
+   * will check keep their bodies. `keepBody` decides instead, when they aren't.
+   */
+  constructor(lease: BrowserLease, private readonly opts: ReplayOptions = {}, events: RawEvent[] = [], keepBody?: (url: string) => boolean) {
+    this.page = lease.page;
+    this.maxAttempts = Math.max(1, opts.budget?.stepAttempts ?? 1);
+    const captureBodies = opts.captureBodies ?? true;
+    // `currentStep` is what turns a pile of console noise into evidence: it is
+    // the correlation between a signal and the intent that was executing when it
+    // fired. A 500 is interesting; a 500 *during checkout* is a finding.
+    /** The last step that did something, so a wait only counts what came after it. */
 
-  page.on('pageerror', (err) => {
-    signals.push({ kind: 'pageerror', duringStep: currentStep, text: String(err).slice(0, 500) });
-  });
+    // EVERY RESPONSE IS LOGGED, not just the ones a wait is waiting on now. The
+    // click that triggers `POST /api/visits` usually gets its answer before the
+    // wait step after it even starts; a wait that only listened from then on
+    // would miss it every time.
+    const checks = [
+      ...events.filter((e) => e.action === 'wait_response').map((e) => responseCheckOf(e.value, e.hints)),
+      ...events.filter((e) => e.action === 'human').map((e) => humanUntil(e)?.response),
+    ].filter((c): c is ResponseCheck => Boolean(c?.field));
+    this.responses = new ResponseLog((url) => keepBody?.(url) ?? checks.some((c) => urlMatches(c, url)));
 
-  page.on('requestfailed', (req) => {
-    signals.push({
-      kind: 'requestfailed',
-      duringStep: currentStep,
-      text: req.failure()?.errorText ?? 'request failed',
-      url: req.url(),
+    lease.page.on('console', (msg) => {
+      if (msg.type() !== 'error' && msg.type() !== 'warning') return;
+      this.signals.push({ kind: 'console', level: msg.type() === 'error' ? 'error' : 'warning', duringStep: this.currentStep, text: msg.text().slice(0, 500) });
     });
-  });
 
-  page.on('response', async (res) => {
-    responses.add(currentStep, res);
-    const status = res.status();
-    const contentType = res.headers()['content-type'] ?? '';
-    const interesting = status >= 400 || contentType.includes('application/json');
-    if (!interesting) return;
-
-    let body: string | undefined;
-    if (captureBodies && status >= 400) {
-      // Bodies can fail to read on redirects and aborted requests; a missing
-      // body should never take down the replay.
-      body = await res.text().then((t) => t.slice(0, MAX_BODY)).catch(() => undefined);
-    }
-
-    signals.push({
-      kind: 'http',
-      duringStep: currentStep,
-      text: `${res.request().method()} ${status}`,
-      url: res.url(),
-      status,
-      ...(body ? { body } : {}),
+    lease.page.on('pageerror', (err) => {
+      this.signals.push({ kind: 'pageerror', duringStep: this.currentStep, text: String(err).slice(0, 500) });
     });
-  });
 
-  // The prelude is walked through the SAME step walker — a prelude step that
-  // silently behaved differently from a recorded one would be a second executor,
-  // which is the thing this file exists not to have.
-  const walk: Array<{ event: RawEvent; isPrelude: boolean }> = [
-    ...(prelude ?? []).map((event) => ({ event, isPrelude: true })),
-    ...recording.events.map((event) => ({ event, isPrelude: false })),
-  ];
+    lease.page.on('requestfailed', (req) => {
+      this.signals.push({
+        kind: 'requestfailed',
+        duringStep: this.currentStep,
+        text: req.failure()?.errorText ?? 'request failed',
+        url: req.url(),
+      });
+    });
 
-  const preludeSteps: StepOutcome[] = [];
-  let preludeFailed = false;
+    lease.page.on('response', async (res) => {
+      this.responses.add(this.currentStep, res);
+      const status = res.status();
+      const contentType = res.headers()['content-type'] ?? '';
+      const interesting = status >= 400 || contentType.includes('application/json');
+      if (!interesting) return;
 
-  for (let i = 0; i < walk.length; i++) {
-    const { event, isPrelude } = walk[i]!;
-    currentStep = event.seq;
-    // Checked per step, so the wall-clock limit is honoured even on a run that
-    // never asks a question.
-    const budgetSpent = budget?.exceeded?.();
+      let body: string | undefined;
+      if (captureBodies && status >= 400) {
+        // Bodies can fail to read on redirects and aborted requests; a missing
+        // body should never take down the replay.
+        body = await res.text().then((t) => t.slice(0, MAX_BODY)).catch(() => undefined);
+      }
+
+      this.signals.push({
+        kind: 'http',
+        duringStep: this.currentStep,
+        text: `${res.request().method()} ${status}`,
+        url: res.url(),
+        status,
+        ...(body ? { body } : {}),
+      });
+    });
+
+  }
+
+  /** Run one step: lessons first, then the step, retried while it is safe to. */
+  async run(event: RawEvent, ctx: StepContext = {}): Promise<StepOutcome> {
+    const { page, responses, sigSequence, escalations, visualChecks } = this;
+    const { values = {}, timeoutMs = 10_000, visualCheck, onDecision, lessonsFor, onHuman } = this.opts;
+    this.currentStep = event.seq;
     /** Set the instant an action goes out, so a retry cannot double-submit. */
     let dispatched = false;
-    const stepStart = Date.now();
-    if (!WAITS.has(event.action)) lastActionSeq = event.seq;
+    if (!WAITS.has(event.action)) this.lastActionSeq = event.seq;
     const here = page.url();
     const outcome: StepOutcome = {
       seq: event.seq, action: event.action, ok: false, durationMs: 0,
@@ -873,13 +874,13 @@ export async function replay(
     // THE COMMIT STEP OF A stopBefore REPLAY. A control is looked at below,
     // just before it would be dispatched; a step with no control (a goto to the
     // payment site, a wait) is simply not done.
-    const holding = !isPrelude && stopBefore === event.seq;
+    const holding = Boolean(ctx.holding);
     const holdsWithoutLooking = holding && ['goto', 'wait_url', 'wait_text', 'assert', 'snapshot', 'human'].includes(event.action);
     if (holdsWithoutLooking) {
       outcome.ok = true;
       outcome.held = true;
     }
-    const attemptsHere = holdsWithoutLooking ? 0 : maxAttempts;
+    const attemptsHere = holdsWithoutLooking ? 0 : this.maxAttempts;
 
     // WHAT HAVE WE LEARNED ABOUT THIS STEP? Consulted BEFORE acting, because a
     // lesson's whole purpose is "do Y first".
@@ -891,7 +892,7 @@ export async function replay(
       const contextPattern =
         event.action === 'goto' && (event.value ?? event.url)
           ? urlPattern(event.value ?? event.url)
-          : lastPattern;
+          : this.lastPattern;
 
       applied = await lessonsFor({
         ...(contextPattern ? { url_pattern: contextPattern } : {}),
@@ -974,7 +975,7 @@ export async function replay(
           // the last step that did something, then waits for more.
           const check = responseCheckOf(event.value, event.hints);
           if (!check) throw new Error('wait_response has no address to wait for');
-          await responses.wait(check, lastActionSeq, timeoutMs);
+          await responses.wait(check, this.lastActionSeq, timeoutMs);
           outcome.ok = true;
         } else if (event.action === 'human') {
           // A PERSON'S STEP. Nothing here may try it: it exists because the run
@@ -984,7 +985,7 @@ export async function replay(
           const instruction = event.value ?? 'a step only a person can do';
           if (!onHuman) throw new Error(`needs a person: ${instruction} — nobody is here to ask`);
           const until = humanUntil(event);
-          const waitMs = opts.humanTimeoutMs ?? 15 * 60_000;
+          const waitMs = this.opts.humanTimeoutMs ?? 15 * 60_000;
           const stop = new AbortController();
           const shown = until ? pageShows(page, until, waitMs, responses, event.seq).then(() => 'page' as const) : new Promise<never>(() => {});
           shown.catch(() => {});
@@ -1289,7 +1290,7 @@ export async function replay(
         await waitForAriaStable(page, 1500);
         const sig = await computeSig(page);
         outcome.sig = sig.sig;
-        lastPattern = sig.urlPattern;
+        this.lastPattern = sig.urlPattern;
 
         // PRELUDE SIGS ARE NOT PART OF THE FLOW'S PATH. `sigSequence[0]` becomes
         // the flow's `start_state` at ingest and `[last]` its `end_state`, so
@@ -1297,7 +1298,7 @@ export async function replay(
         // dedupe just below would additionally SWALLOW the recording's real first
         // sig whenever it equals the prelude's last, silently, which is exactly
         // the off-by-one the comment above is about.
-        if (!isPrelude && sigSequence[sigSequence.length - 1] !== sig.sig) {
+        if (!ctx.prelude && sigSequence[sigSequence.length - 1] !== sig.sig) {
           sigSequence.push(sig.sig);
         }
 
@@ -1314,8 +1315,7 @@ export async function replay(
         // the page the previous step expected (not there yet) or the one the
         // next step expects (there already) is the same path, a step out of
         // phase. Never for the first step: that one detects a stale session.
-        const neighbours = i > 0 ? [walk[i - 1]?.event.expectedSig, walk[i + 1]?.event.expectedSig] : [];
-        const inPhase = neighbours.includes(sig.sig);
+        const inPhase = (ctx.neighbours ?? []).includes(sig.sig);
         if (event.expectedSig && event.expectedSig !== sig.sig && !inPhase) {
           outcome.unexpectedPage = { expected: event.expectedSig, observed: sig.sig };
 
@@ -1367,6 +1367,50 @@ export async function replay(
       await waitForAriaStable(page, 1500).catch(() => {});
       outcome.attempts = attempt + 1;
     }
+    return outcome;
+  }
+}
+
+export async function replay(
+  recording: RawRecording,
+  opts: ReplayOptions = {},
+): Promise<ReplayResult> {
+  const { headless = true, timeoutMs = 10_000, onDecision, storageState, prelude, onHandoff, budget, stopBefore } = opts;
+  let stoppedBefore: number | undefined;
+  const handoffs: HandoffRecord[] = [];
+
+  // OWNERSHIP IS THE CALLER'S, NOT THE LEASE'S. A lease handed in belongs to
+  // whoever opened it and may well be replayed into again — closing it here
+  // would tear down the context a prelude just walked, one line before the
+  // recorder was going to capture from it.
+  const ownsLease = !opts.lease;
+  const lease = opts.lease ?? await openLease({ headless, ...(storageState ? { storageState } : {}) });
+  const page = lease.page;
+
+  const steps: StepOutcome[] = [];
+  const startedAt = Date.now();
+
+  const stepper = new Stepper(lease, opts, recording.events);
+  const { sigSequence, signals, escalations, visualChecks } = stepper;
+
+  // The prelude is walked through the SAME step walker — a prelude step that
+  // silently behaved differently from a recorded one would be a second executor,
+  // which is the thing this file exists not to have.
+  const walk: Array<{ event: RawEvent; isPrelude: boolean }> = [
+    ...(prelude ?? []).map((event) => ({ event, isPrelude: true })),
+    ...recording.events.map((event) => ({ event, isPrelude: false })),
+  ];
+
+  const preludeSteps: StepOutcome[] = [];
+  let preludeFailed = false;
+
+  for (let i = 0; i < walk.length; i++) {
+    const { event, isPrelude } = walk[i]!;
+    const budgetSpent = budget?.exceeded?.();
+    const stepStart = Date.now();
+    const holding = !isPrelude && stopBefore === event.seq;
+    const neighbours = i > 0 ? [walk[i - 1]?.event.expectedSig, walk[i + 1]?.event.expectedSig] : [];
+    const outcome = await stepper.run(event, { prelude: isPrelude, holding, neighbours });
 
     // A step that FAILED is the other place judgement is needed: a missing
     // element may be rot to heal or a genuine gap to ask about, and only the
@@ -1431,7 +1475,7 @@ export async function replay(
         delete outcome.error;
         if (sigSequence[sigSequence.length - 1] !== landed.sig) sigSequence.push(landed.sig);
         outcome.sig = landed.sig;
-        lastPattern = landed.urlPattern;
+        stepper.lastPattern = landed.urlPattern;
         handoffs.push({ seq: event.seq, trigger, reason: request.reason, steps: 0, url: page.url() });
         if (trigger === 'unresolved_seam') {
           delete (event.hints as Record<string, unknown>).seamGapBefore;
@@ -1462,7 +1506,7 @@ export async function replay(
           delete outcome.error;
           if (sigSequence[sigSequence.length - 1] !== landed.sig) sigSequence.push(landed.sig);
           outcome.sig = landed.sig;
-          lastPattern = landed.urlPattern;
+          stepper.lastPattern = landed.urlPattern;
         }
 
         handoffs.push({

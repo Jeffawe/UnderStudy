@@ -10,7 +10,7 @@
  * caller decides how to show it.
  */
 
-import { loadSession, forgetSession, loadSessionById, forgetSessionById } from '../core/auth-cache.js';
+import { loadSession, forgetSession, loadSessionById, forgetSessionById, type StorageState } from '../core/auth-cache.js';
 import { valueRefsOf, type RawRecording } from '../core/recording.js';
 import { replay, type ReplayOptions, type ReplayResult } from '../core/replay.js';
 import { foldLessons, lessonsFor } from '../memory/notes.js';
@@ -97,6 +97,27 @@ export interface Executed {
   sessionRestoredFrom?: string;
 }
 
+/**
+ * The saved session a recording that starts signed in needs. A late-armed
+ * recording starts signed in; a cold browser would land on a login page and
+ * fail somewhere confusing, so a missing one is an error, said plainly.
+ */
+export async function restoreSession(recording: RawRecording, values: Record<string, string>): Promise<{ storageState?: StorageState; savedAt?: string }> {
+  if (!recording.entry?.requiresSession) return {};
+  const sessionId = recording.entry.session;
+  const cached = sessionId ? await loadSessionById(recording.appSlug, sessionId) : await loadSession(recording.appSlug, values);
+  if (!cached) {
+    throw new Error(
+      sessionId
+        ? `this starts from the signed-in tab it was recorded in, and that saved session (${sessionId}) is gone or older ` +
+            'than 12 hours — record it again from the extension, or start the plan with a flow that logs in'
+        : 'this starts from a signed-in browser, and no saved session matches these credentials — pass the same ' +
+            '--value credentials it was recorded with, re-record with --arm-manually, or start the plan with a flow that logs in',
+    );
+  }
+  return { storageState: cached.storageState, savedAt: cached.savedAt };
+}
+
 export async function execute(recording: RawRecording, opts: ExecuteOptions = {}): Promise<Executed> {
   if (recording.entry?.prelude?.length) {
     throw new Error(
@@ -117,25 +138,8 @@ export async function execute(recording: RawRecording, opts: ExecuteOptions = {}
     throw new MissingValuesError(missingValues.map((r) => ({ placeholder: r, setOneOf: valueEnvNames(r, recording.appSlug) })));
   }
 
-  // A late-armed recording starts signed in; a cold browser would land on a
-  // login page and fail somewhere confusing.
-  let storageState;
-  let sessionRestoredFrom: string | undefined;
+  const { storageState, savedAt: sessionRestoredFrom } = await restoreSession(recording, values);
   const sessionId = recording.entry?.session;
-  if (recording.entry?.requiresSession) {
-    const cached = sessionId ? await loadSessionById(recording.appSlug, sessionId) : await loadSession(recording.appSlug, values);
-    if (!cached) {
-      throw new Error(
-        sessionId
-          ? `this starts from the signed-in tab it was recorded in, and that saved session (${sessionId}) is gone or older ` +
-              'than 12 hours — record it again from the extension, or start the plan with a flow that logs in'
-          : 'this starts from a signed-in browser, and no saved session matches these credentials — pass the same ' +
-              '--value credentials it was recorded with, re-record with --arm-manually, or start the plan with a flow that logs in',
-      );
-    }
-    storageState = cached.storageState;
-    sessionRestoredFrom = cached.savedAt;
-  }
 
   const app = recording.appSlug;
   // A person's step needs a browser they can see — unless told otherwise (CI).

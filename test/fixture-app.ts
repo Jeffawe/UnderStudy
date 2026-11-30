@@ -17,6 +17,10 @@
  * through) that
  * enables "Confirm & Submit", which leads to /pay and "Pay Now". `committed()`
  * counts what was actually submitted, so a test can show nothing was bought.
+ *
+ * And /intake, a form whose follow-up question only appears after an answer:
+ * "Yes" to "Do you have an active bundle?" shows "Which bundle?", and either
+ * answer enables "Continue" — what an agent exploring has to discover.
  */
 
 import { createServer } from 'node:http';
@@ -85,6 +89,16 @@ export async function startFixtureApp(): Promise<FixtureApp> {
           </span>
           <button id="go" type="submit" disabled>Confirm &amp; Submit</button>
         </form>`));
+    }
+    if (path === '/intake') {
+      return html(page('Shop — intake', `<h1>Intake</h1>
+        <div role="radiogroup" aria-label="Do you have an active bundle?">
+          <label><input type="radio" name="b" id="yes" onchange="answered()"> Yes</label>
+          <label><input type="radio" name="b" id="no" onchange="answered()"> No</label>
+        </div>
+        <div id="more" hidden><label>Which bundle? <select><option>Starter</option><option>Family</option></select></label></div>
+        <button id="next" type="button" disabled>Continue</button>
+        <script>function answered() { document.getElementById('more').hidden = !document.getElementById('yes').checked; document.getElementById('next').disabled = false; }</script>`));
     }
     if (path === '/book') {
       return html(page('Shop — book', `<h1>Book a visit</h1><p id="state" role="status"></p>
