@@ -496,7 +496,7 @@ server.registerTool('understudy_session', {
   description: [
     'Explore an app in a browser Understudy drives, and keep what worked as a flow.',
     'do: start {app, url} or {app, flow, upTo} (runs a saved flow first; to repair one, it stops where it fails), step {step}, look {within?}, save {name, keep?}, close.',
-    'A step is a stored step, e.g. {"action":"click","role":"button","name":"Next"}; a password is valueRef "SECRET.password".',
+    'A step is as in recall, e.g. {"action":"click","role":"button","name":"Next"}; a password is valueRef "SECRET.password".',
     'step returns what changed; look, the page\'s controls (no field values). save proves the kept steps in a fresh browser, up to a commit. A commit step needs allowPurchases.',
   ].join(' '),
   inputSchema: {

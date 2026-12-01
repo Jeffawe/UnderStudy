@@ -4,6 +4,11 @@ What changed in each release of `@jeffawe/understudy`. Newest first.
 
 ## Unreleased
 
+### Fixed
+- A session takes a step just as recall shows it, with `nth`, `n` and
+  `placeholder`, not only `hints.nth` and `valueRef`. A check added to a flow
+  can use `hints.nth` too, and suggested waits keep it.
+
 ### Changed
 - Requires `@modelcontextprotocol/sdk` 1.32.2 or later, which clears the
   security advisories on earlier versions.

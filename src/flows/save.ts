@@ -326,7 +326,7 @@ const ADDABLE: Record<string, readonly string[]> = {
   human: ['untilText', 'untilUrl', 'untilResponse'],
   // A check of what the page shows — how a flow should end. Addressed by
   // role + name, which is a look, not a click.
-  assert: ['assert', 'timeoutMs'],
+  assert: ['assert', 'timeoutMs', 'nth'],
   wait_response: ['method', 'status', 'field', 'equals', 'above', 'urlRegex', 'urlFlags', 'timeoutMs'],
   wait_url: ['timeoutMs'],
   wait_text: ['timeoutMs'],
@@ -365,6 +365,8 @@ export function checkAdditions(flow: Pick<Flow, 'steps' | 'startUrl'>, adds: Ste
     if (ms !== undefined && (!Number.isInteger(ms) || (ms as number) < 1000 || (ms as number) > 600_000)) {
       problems.push(`${at}.step.hints.timeoutMs must be a whole number of ms from 1000 to 600000`);
     }
+    const nth = (hints as { nth?: unknown } | undefined)?.nth;
+    if (nth !== undefined && !(Number.isInteger(nth) && (nth as number) >= -1)) problems.push(`${at}.step.hints.nth must be a whole number: 0 is the first match, -1 the last`);
     const needsValue = !isAssert || kind === 'text' || kind === 'contains';
     if (needsValue && (typeof value !== 'string' || !value.trim())) {
       problems.push(`${at}.step.value is required: ${action === 'human' ? 'what the person does' : action === 'wait_response' ? 'the address' : isAssert ? 'the text to expect' : 'what to wait for'}`);

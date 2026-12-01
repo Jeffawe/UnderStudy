@@ -54,7 +54,9 @@ const SESSION_ACTIONS = new Set<RecordedAction>([
   'wait_url', 'wait_text', 'wait_response', 'assert',
 ]);
 /** Step fields an agent may set — the stored step shape, minus what Understudy fills in. */
-const STEP_FIELDS = new Set(['action', 'role', 'name', 'exact', 'value', 'valueRef', 'css', 'testId', 'testIdAttr', 'frameHint', 'hints']);
+const STEP_FIELDS = new Set(['action', 'role', 'name', 'exact', 'value', 'valueRef', 'css', 'testId', 'testIdAttr', 'frameHint', 'nth', 'hints']);
+/** What recall adds or renames, taken so a recalled step can be sent as it is: `n`, its number, is dropped; `placeholder` is its word for valueRef. */
+const FROM_RECALL = new Set(['n', 'placeholder']);
 
 interface Tried {
   n: number;
@@ -238,16 +240,29 @@ export async function startSession(opts: StartOptions) {
 /** Check a step the agent sent; return the problems, or the step. */
 function readStep(raw: Record<string, unknown>): { step?: Omit<Step, 'url' | 'resolution'>; problems: string[] } {
   const problems: string[] = [];
-  const extra = Object.keys(raw).filter((k) => !STEP_FIELDS.has(k));
+  const extra = Object.keys(raw).filter((k) => !STEP_FIELDS.has(k) && !FROM_RECALL.has(k));
   if (extra.length) problems.push(`a step can't have ${extra.join(', ')} (it can have ${[...STEP_FIELDS].join(', ')})`);
   const action = raw.action as RecordedAction;
   if (!SESSION_ACTIONS.has(action)) problems.push(`action must be one of ${[...SESSION_ACTIONS].join(', ')}`);
-  for (const k of ['role', 'name', 'value', 'valueRef', 'css', 'testId', 'testIdAttr', 'frameHint'] as const) {
+  for (const k of ['role', 'name', 'value', 'valueRef', 'placeholder', 'css', 'testId', 'testIdAttr', 'frameHint'] as const) {
     if (raw[k] !== undefined && typeof raw[k] !== 'string') problems.push(`${k} must be a string`);
   }
   if (raw.hints !== undefined && (typeof raw.hints !== 'object' || raw.hints === null || Array.isArray(raw.hints))) problems.push('hints must be an object');
   if (action === 'goto' && typeof raw.value !== 'string') problems.push('a goto needs value: the address');
-  return problems.length ? { problems } : { step: raw as Omit<Step, 'url' | 'resolution'>, problems };
+  if (raw.placeholder !== undefined && raw.valueRef !== undefined && raw.placeholder !== raw.valueRef) problems.push('placeholder and valueRef differ — send one');
+  // Recall shows `nth` beside the other fields; a stored step keeps it in hints. Either is taken.
+  const { n: _number, placeholder, nth: beside, ...rest } = raw;
+  const inHints = (raw.hints as Record<string, unknown> | null | undefined)?.nth;
+  const nth = beside ?? inHints;
+  if (nth !== undefined && !(Number.isInteger(nth) && (nth as number) >= -1)) problems.push('nth must be a whole number: 0 is the first match, -1 the last');
+  if (beside !== undefined && inHints !== undefined && beside !== inHints) problems.push('nth and hints.nth differ — send one');
+  if (problems.length) return { problems };
+  const read = {
+    ...rest,
+    ...(placeholder !== undefined ? { valueRef: placeholder } : {}),
+    ...(nth !== undefined ? { hints: { ...(rest.hints as object | undefined), nth } } : {}),
+  };
+  return { step: read as unknown as Omit<Step, 'url' | 'resolution'>, problems };
 }
 
 export async function step(id: string, raw: Record<string, unknown>) {
@@ -390,7 +405,7 @@ export interface Suggestions {
   how: string;
 }
 
-const keyOf = (s: Step) => [s.action, s.role ?? '', s.name ?? '', s.testId ?? '', s.css ?? ''].join('\u0000');
+const keyOf = (s: Step) => [s.action, s.role ?? '', s.name ?? '', s.testId ?? '', s.css ?? '', s.hints?.nth ?? ''].join('\u0000');
 const NOT_READY = /not enabled|not visible|not stable|timeout|matched no elements/i;
 
 /**
@@ -411,7 +426,10 @@ export function suggest(
   const at = (t: Tried) => kept.indexOf(t) + offset;
   const check = (t: Tried, assert: string, ms: number, why: string) => {
     if (!t.step.role || !t.step.name || waits.some((w) => w.before === at(t))) return;
-    waits.push({ before: at(t), step: { action: 'assert', role: t.step.role, name: t.step.name, hints: { assert, timeoutMs: Math.min(600_000, ms) } }, why });
+    // The check must look at the same element the step uses, not another with its name.
+    const nth = t.step.hints?.nth;
+    const hints = { assert, timeoutMs: Math.min(600_000, ms), ...(nth !== undefined ? { nth } : {}) };
+    waits.push({ before: at(t), step: { action: 'assert', role: t.step.role, name: t.step.name, hints }, why });
   };
   for (const t of kept) {
     if (t.fromFlow || !['click', 'fill', 'select', 'check', 'uncheck', 'press'].includes(t.step.action)) continue;

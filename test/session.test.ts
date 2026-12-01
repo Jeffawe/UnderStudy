@@ -140,6 +140,47 @@ test('start along a saved flow: its steps run first — and where one fails, tha
   await assert.rejects(step('nope', { action: 'click', name: 'x' }), /no session nope/);
 });
 
+test('nth: taken beside the other fields, as recall shows it, and saved where replay reads it', { timeout: 120_000 }, async () => {
+  const s = await startSession({ app: 'shop', url: `${shop.url}intake` });
+  try {
+    await assert.rejects(step(s.session, { action: 'check', role: 'radio', nth: '1' }), /nth must be a whole number/);
+    await assert.rejects(step(s.session, { action: 'check', role: 'radio', nth: 0, hints: { nth: 1 } }), /nth and hints\.nth differ/);
+    const second = await step(s.session, { action: 'check', role: 'radio', nth: 1 });
+    assert.equal(second.ok, true, JSON.stringify(second));
+    const { steps } = await look(s.session);
+    assert.match(steps.at(-1)!, /\.nth\(1\)/);
+    assert.equal(steps.length, 2, 'the refused steps were never run');
+    const { out } = await saveSession(s.session, { name: 'Pick the second answer' });
+    assert.equal(out.saved, true, JSON.stringify(out.saved ? {} : out.proven.result.steps.filter((x) => !x.ok)));
+    if (out.saved) assert.equal(out.flow.steps[1]!.hints?.nth, 1);
+    assert.equal((await recall('shop', 'pick-the-second-answer', { withSteps: true })).steps?.[1]?.nth, 1);
+  } finally {
+    await closeSession(s.session);
+  }
+});
+
+test('a step as recall shows it can be sent as it is, login and all', { timeout: 120_000 }, async () => {
+  const { steps } = await recall('shop', 'answer-the-intake', { withSteps: true });
+  const login = steps!.find((x) => x.placeholder)!;
+  assert.equal(login.placeholder, 'SECRET.password');
+  const s = await startSession({ app: 'shop', url: shop.url, values });
+  try {
+    await assert.rejects(step(s.session, { ...login, valueRef: 'SECRET.other' }), /placeholder and valueRef differ/);
+    for (const recalled of steps!) {
+      const r = await step(s.session, { ...recalled });
+      assert.equal(r.ok, true, `${JSON.stringify(recalled)} → ${JSON.stringify(r)}`);
+    }
+    const { out } = await saveSession(s.session, { name: 'Intake from recall', keep: steps!.map((_, i) => i + 1) });
+    assert.equal(out.saved, true, JSON.stringify(out.saved ? {} : out.proven.result.steps.filter((x) => !x.ok)));
+    if (!out.saved) return;
+    const kept = out.flow.steps.find((x) => x.valueRef)!;
+    assert.equal(kept.valueRef, 'SECRET.password');
+    assert.ok(out.flow.steps.every((x) => !('placeholder' in x) && !('n' in x)), 'stored in the stored shape');
+  } finally {
+    await closeSession(s.session);
+  }
+});
+
 test('a session started with a variant saves to that variant, and the main flow stays as it was', { timeout: 120_000 }, async () => {
   const { flows } = await collections();
   const mainBefore = await flows.findOne({ app: 'shop', slug: 'answer-the-intake', variant: { $exists: false } });
@@ -198,6 +239,16 @@ test('suggestions at save: a step that worked on the second try gets a wait, a r
   assert.match(out.waits![1]!.why, /took 7\.2 s of the 10 s/);
   assert.deepEqual(out.facts?.map((f) => f.text), ['On /intake, check radio "Yes" shows: combobox "Which bundle?" options: "Starter", "Family"']);
   assert.deepEqual(out.states?.map((x) => x.control), ['button "Buy bundle"']);
+
+  // Two controls with one name: failing on the first says nothing about the second,
+  // and a suggested wait looks at the one the step uses.
+  const twins = [
+    { n: 0, step: st('click', 'Add', { hints: { nth: 0 } }), ok: false, error: 'locator.click: element is not enabled' },
+    { n: 1, step: st('click', 'Add', { hints: { nth: 1 } }), ok: true },
+  ];
+  assert.equal(suggest(twins as never, [twins[1]!] as never, 0, [], 10_000)?.waits, undefined);
+  const slow = suggest(twins as never, [twins[1]!] as never, 0, [{ seq: 0, durationMs: 7200 }], 10_000)!;
+  assert.equal((slow.waits![0]!.step.hints as { nth?: number }).nth, 1);
   assert.match(out.how, /Nothing here was written/);
   assert.equal(suggest([tried[0]!] as never, [tried[0]!] as never, 0, [], 10_000), undefined, 'nothing to say: no suggestions at all');
 });
