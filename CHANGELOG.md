@@ -2,7 +2,7 @@
 
 What changed in each release of `@jeffawe/understudy`. Newest first.
 
-## Unreleased
+## 0.5.1 — 2026-12-01
 
 ### Fixed
 - A session takes a step just as recall shows it, with `nth`, `n` and
