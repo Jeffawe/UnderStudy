@@ -2,7 +2,7 @@
 
 What changed in each release of `@jeffawe/understudy`. Newest first.
 
-## Unreleased
+## 0.6.0 — 2026-12-01
 
 **Upgrade every machine that shares a database.** Steps get ids the first time
 a newer version opens it, and flows can carry `vars` and `extends`, which
