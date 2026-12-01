@@ -52,7 +52,8 @@ Then, mid-run, with the browser open:
   `save` keeps the steps that worked. Or ask the user to record it
   (`understudy_record`, then `understudy_save` once they've stopped), or save a
   Playwright script you wrote (`understudy_save` with `script`; read passwords
-  from `process.env`). Saving replays it first and keeps it only
+  from `process.env`), or the code itself (`code`): exploring with Playwright
+  MCP, that's the lines it printed for the steps that worked. Saving replays it first and keeps it only
   if every step passes — or pass `verify: false` (with a `note`) when you know
   why the replay can't pass; it's kept as unproven until a run passes. Save what the user would want tested again; a one-off
   is enough as facts and lessons. Saving needs no permission.

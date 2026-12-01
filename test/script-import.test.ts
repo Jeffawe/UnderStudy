@@ -415,3 +415,22 @@ test('a step that waits for the page to be ready: its own timeout passes where t
   assert.match(code, /toBeEnabled\(\{ timeout: 10000 \}\)/);
   assert.match(code, /toBeFocused\(\)/);
 });
+
+test('what Playwright MCP prints: Enter pressed in the password box is a key, and a role selector is a role and name', async () => {
+  const { commitSteps } = await import('../src/flows/destructive.js');
+  const { recording, warnings } = await parse(`
+await page.getByRole('textbox', { name: 'Password' }).fill('not-a-real-password');
+await page.getByRole('textbox', { name: 'Password' }).press('Enter');
+await page.locator('role=button[name="Book"]').click();
+await page.locator('internal:role=link[name="Profile"s]').click();
+await page.locator('role=navigation').click();`);
+  assert.deepEqual(warnings, []);
+  const [fill, press, book, profile, nav] = recording.events;
+  assert.equal(fill!.valueRef, 'SECRET.password', 'the typed password is still never kept');
+  assert.equal(press!.value, 'Enter', 'the key is a key, not the password');
+  assert.equal(press!.valueRef, undefined);
+  assert.deepEqual([book!.role, book!.name, book!.css], ['button', 'Book', undefined]);
+  assert.deepEqual(commitSteps(recording.events).map((c) => c.index), [2], 'so a Book click is seen as a commit');
+  assert.deepEqual([profile!.role, profile!.name, profile!.exact], ['link', 'Profile', true]);
+  assert.deepEqual([nav!.role, nav!.name], ['navigation', undefined]);
+});

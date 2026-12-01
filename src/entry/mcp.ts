@@ -39,7 +39,8 @@ import { startSession, step as sessionStep, look as sessionLook, saveSession, cl
 import type { Flow } from '../store/types.js';
 import type { EndCheck } from '../core/replay.js';
 import { MissingValuesError } from '../flows/execute.js';
-import { parseScript } from '../adapters/recorder/script.js';
+import { parseScript, parseScriptSource } from '../adapters/recorder/script.js';
+import { join } from 'node:path';
 import { setPlaceholders, appPlaceholders } from '../memory/placeholders.js';
 import { setAppTimeout, timeoutFor } from '../store/app-settings.js';
 import { calibrate } from '../memory/calibrate.js';
@@ -346,6 +347,7 @@ server.registerTool('understudy_save', {
       .describe('With flow: steps to add, each before step n: human {value, hints:{untilText|untilUrl|untilResponse}}, wait_response {value:"/api/x", hints:{method,status,field,equals|above}}, assert {role,name,hints:{assert:"checked"}}, wait_url, wait_text.'),
     hash: z.string().optional(),
     script: z.string().optional().describe('Path to a Playwright script of a flow you drove; read passwords from process.env.'),
+    code: z.string().optional().describe('Or the code itself: e.g. the lines Playwright MCP printed for the steps that worked, as they came.'),
     intent: z.string().optional(), slug: z.string().optional(), values,
     variant: variant.describe('Save as this branch\'s copy; the main flow is untouched.'),
     promote: z.boolean().optional().describe('With flow and variant: make the variant the main flow (the branch merged).'),
@@ -371,12 +373,16 @@ server.registerTool('understudy_save', {
   let rec;
   let madeBy: 'user' | 'agent' = 'user';
   let dropped: string[] = [];
-  if (a.script) {
-    // A flow the agent drove: read its script into steps, exactly like `understudy import`.
+  if (a.script && a.code) throw new Error('pass script (a path) or code (the code itself), not both');
+  if (a.script || a.code) {
+    // A flow the agent drove: read its code into steps, exactly like `understudy import`.
     const { apps } = await collections();
     const base = (await apps.findOne({ slug: a.app }))?.urls.default;
-    const parsed = await parseScript(a.script, a.app, base);
-    if (!parsed.recording.events.length) throw new Error(`no Playwright actions found in ${a.script} — expected calls like page.getByRole(...).click()`);
+    // Inline code has no file: uploads are looked up from where the server runs.
+    const parsed = a.script
+      ? await parseScript(a.script, a.app, base)
+      : parseScriptSource(a.code!, join(process.cwd(), 'inline-code.ts'), a.app, base);
+    if (!parsed.recording.events.length) throw new Error(`no Playwright actions found in ${a.script ?? 'the code'} — expected calls like page.getByRole(...).click()`);
     if (parsed.warnings.length) throw new Error(`these calls in the script can't be replayed, so it wasn't kept — rewrite them as plain Playwright actions:\n- ${parsed.warnings.slice(0, 10).join('\n- ')}`);
     rec = parsed.recording;
     dropped = parsed.dropped;
@@ -385,7 +391,7 @@ server.registerTool('understudy_save', {
   } else {
     if (!a.hash && recording?.app === a.app) throw new Error('the user is still recording — ask them to click "Stop" in the extension first');
     const hash = a.hash ?? finished.get(a.app)?.hash;
-    if (!hash) throw new Error(`no finished recording for "${a.app}" — start one with understudy_record, pass a hash, or pass a script`);
+    if (!hash) throw new Error(`no finished recording for "${a.app}" — start one with understudy_record, pass a hash, or pass script or code`);
     rec = await loadRecording(hash);
   }
   const hash = rec.hash;
@@ -402,7 +408,7 @@ server.registerTool('understudy_save', {
     if (e instanceof MissingValuesError) return { saved: false, ...missingValues(e, { tool: 'understudy_save', hash, name }) };
     throw e;
   }
-  return savedReport(a.app, rec, out, { madeBy, dropped, ...(a.script ? {} : { droppedUploads: finished.get(a.app)?.droppedUploads ?? 0 }) });
+  return savedReport(a.app, rec, out, { madeBy, dropped, ...(a.script || a.code ? {} : { droppedUploads: finished.get(a.app)?.droppedUploads ?? 0 }) });
 }));
 
 /** What a save tells the agent — for `understudy_save` and a session's save alike. */

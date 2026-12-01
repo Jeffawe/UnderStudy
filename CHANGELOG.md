@@ -36,6 +36,9 @@ What changed in each release of `@jeffawe/understudy`. Newest first.
   the second try or ran slow, facts for follow-up questions it revealed, and
   controls that stayed disabled (maybe an app state the flow needs). They are
   for the user to approve; nothing is written by itself.
+- **Save from code.** `understudy_save { code }` takes Playwright code as
+  text, with no file and no test wrapper needed: for example, the lines
+  Playwright MCP printed while an agent explored, pasted as they came.
 - **Run up to the commit.** `understudy_run { stopBeforeCommit: true }` and
   `--until-commit` run a flow or plan that would buy or book something, up to
   that step. The step's control is checked, and never pressed.
@@ -62,6 +65,13 @@ What changed in each release of `@jeffawe/understudy`. Newest first.
   "Pay" and "Place order".
 
 ### Fixed
+- An imported `press('Enter')` in a password field was stored as the
+  password, so replay pressed the password instead of Enter. Re-save flows
+  imported that way.
+- A click written as a role selector, `locator('role=button[name="Book"]')`
+  (as Playwright MCP prints it), is now read as that role and name. It used
+  to be stored as CSS with no name, so a commit button written this way
+  wasn't seen as one, and saving pressed it.
 - Old select steps saved from `selectOption({ label: … })` no longer ask for a
   login value named after the option. They pick it, with no re-saving needed.
 - Some old forced clicks no longer appear to need a login value called

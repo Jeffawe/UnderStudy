@@ -319,3 +319,23 @@ test('a session over MCP: start, a step that says what changed, look, close', { 
   const missing = await client.callTool({ name: 'understudy_session', arguments: { do: 'step', step: { action: 'click' } } });
   assert.match(text(missing), /step needs session/);
 });
+
+test('save from code: the lines Playwright MCP printed, as they came — proven, and the commit never pressed', { timeout: 120_000 }, async () => {
+  const code = [
+    `await page.goto('${shop.url}');`,
+    "await page.getByRole('textbox', { name: 'Username' }).fill('demo');",
+    "await page.getByRole('textbox', { name: 'Password' }).fill('not-a-real-password');",
+    "await page.getByRole('textbox', { name: 'Password' }).press('Enter');",
+    `await page.goto('${shop.url}book');`,
+    'await page.getByText("Book a visit").first().waitFor({ state: \'visible\' });',
+    "await page.locator('role=button[name=\"Book\"]').click();",
+    'await browser.close();',
+  ].join('\n');
+  const saved = JSON.parse(text(await client.callTool({ name: 'understudy_save', arguments: { app: 'shop', name: 'Book from code', code } })));
+  assert.equal(saved.saved, true, JSON.stringify(saved));
+  assert.equal(saved.madeBy, 'agent');
+  assert.equal(saved.steps, 7);
+  assert.match(saved.stoppedBefore, /step 6 \("Book"\)/, 'proven up to the Book click, which was never pressed');
+  const both = await client.callTool({ name: 'understudy_save', arguments: { app: 'shop', name: 'x', code, script: '/nope.ts' } });
+  assert.match(text(both), /not both/);
+});

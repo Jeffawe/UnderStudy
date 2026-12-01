@@ -236,6 +236,22 @@ function resolveFixture(value: string, specPath: string): string {
  * first is a substring match, the second is anchored — so the regex-ness has to
  * survive into the IR rather than being flattened to its source text.
  */
+/**
+ * `role=button[name="Book"]` (Playwright's role selector, which Playwright MCP
+ * prints when it was given a selector rather than an element ref) → the same
+ * role and name `getByRole` would have. Stored as CSS it had no name — so a
+ * commit button written this way wasn't seen as one, and saving pressed it.
+ * `[name="…"s]` is an exact match; `i` or nothing is Playwright's default.
+ */
+export function roleSelector(selector: string): { role: string; name?: TextMatch; exact?: boolean } | undefined {
+  const m = selector.trim().match(/^(?:internal:)?role=([a-z]+)(?:\[name=(["'])((?:\\.|(?!\2).)*)\2([is])?\])?$/);
+  if (!m) return undefined;
+  const [, role, , rawName, flag] = m;
+  if (rawName === undefined) return { role: role! };
+  const name = rawName.replace(/\\(.)/g, '$1');
+  return { role: role!, name: { source: name, regex: false, flags: '' }, ...(flag === 's' ? { exact: true } : {}) };
+}
+
 export interface TextMatch {
   source: string;
   regex: boolean;
@@ -332,7 +348,8 @@ function locatorBit(method: string, args: readonly ts.Expression[]): LocatorBit 
     }
     case 'locator': {
       const css = first ? text(first) : undefined;
-      return css !== undefined ? { css } : undefined;
+      if (css === undefined) return undefined;
+      return roleSelector(css) ?? { css };
     }
     case 'frameLocator': {
       const frame = first ? text(first) : undefined;
@@ -618,7 +635,20 @@ export async function parseScript(
   appSlug: string,
   fallbackUrl?: string,
 ): Promise<ParsedScript> {
-  const source = await readFile(filePath, 'utf8');
+  return parseScriptSource(await readFile(filePath, 'utf8'), filePath, appSlug, fallbackUrl);
+}
+
+/**
+ * Read Playwright code handed over as text — the lines Playwright MCP printed
+ * as an agent explored, pasted together, no test wrapper needed. `filePath`
+ * names where it came from, and is where upload paths are looked up from.
+ */
+export function parseScriptSource(
+  source: string,
+  filePath: string,
+  appSlug: string,
+  fallbackUrl?: string,
+): ParsedScript {
   const sourceFile = ts.createSourceFile(
     basename(filePath),
     source,
@@ -972,9 +1002,14 @@ export async function parseScript(
             // corpus. A valueRef is already a reference and passes through.
             // An upload's argument is a PATH, not a value to redact — and it
             // needs resolving against the spec's own repo before it can be read.
+            // A press's argument is a KEY: `press('Enter')` in the password box
+            // is how a login is submitted, and redacting it made replay press
+            // the password instead.
             const valued =
               action === 'upload' && raw.value !== undefined
                 ? { value: resolveFixture(raw.value, filePath) }
+                : action === 'press'
+                  ? raw
                 : raw.value !== undefined
                   ? redactValue(fieldHint, raw.value, undefined, secretSignal)
                   : raw;
