@@ -2,6 +2,14 @@
 
 What changed in each release of `@jeffawe/understudy`. Newest first.
 
+## Unreleased
+
+### Changed
+- Requires `@modelcontextprotocol/sdk` 1.32.2 or later, which clears the
+  security advisories on earlier versions.
+- `dom-accessibility-api` is no longer installed with the package. Only the
+  build uses it.
+
 ## 0.5.0 — 2026-12-01
 
 **Upgrade every machine that shares a database.** The flows index changes so a
