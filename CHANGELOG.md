@@ -2,7 +2,10 @@
 
 What changed in each release of `@jeffawe/understudy`. Newest first.
 
-## Unreleased
+## 0.5.0 — 2026-12-01
+
+**Upgrade every machine that shares a database.** The flows index changes so a
+flow can have branch variants, and older versions don't know about them.
 
 ### Added
 - **Agent sessions.** `understudy_session` lets an agent explore an app in a
