@@ -1,6 +1,6 @@
-# Understudy
+# understudy
 
-![Understudy — record a flow once, replay it as a test](https://understudy.jeffawe.dev/og.png)
+![understudy — record a flow once, replay it as a test](https://understudy.jeffawe.dev/og.png)
 
 [![npm](https://img.shields.io/npm/v/@jeffawe/understudy)](https://www.npmjs.com/package/@jeffawe/understudy)
 
