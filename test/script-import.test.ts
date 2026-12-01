@@ -434,3 +434,15 @@ await page.locator('role=navigation').click();`);
   assert.deepEqual([profile!.role, profile!.name, profile!.exact], ['link', 'Profile', true]);
   assert.deepEqual([nav!.role, nav!.name], ['navigation', undefined]);
 });
+
+test('export reads a login value from the variable the script read, and a password from the one replay reads', async () => {
+  const { recording } = await parse(`
+  await page.goto('/');
+  await page.getByRole('textbox', { name: 'Username' }).fill(process.env.SHOP_USER!);
+  await page.getByRole('textbox', { name: 'Password' }).fill('hunter2');`);
+  const flow = { app: 'shop', slug: 's', title: 'S', intent: 's', destructive: false, steps: stepsFrom(recording) } as unknown as Flow;
+  const out = emitFlow(flow, 'playwright-ts');
+  assert.match(out.code, /process\.env\.SHOP_USER /, 'the variable the script read');
+  assert.doesNotMatch(out.code, /UNDERSTUDY_ENV_SHOP_USER/);
+  assert.match(out.code, /process\.env\.UNDERSTUDY_SECRET_PASSWORD /, 'a redacted password: the variable replay reads');
+});

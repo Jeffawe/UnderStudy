@@ -1,111 +1,84 @@
 # Using Understudy
 
-Understudy runs end-to-end tests against the user's web apps from flows it
-remembers. You supply the judgement; it never calls a model.
+Understudy runs end-to-end tests of the user's web apps from flows it
+remembers. It calls no model: you answer its questions.
 
 ## Rules
 
-- **Memory first.** `understudy_recall` is free and runs nothing. For a known
-  flow it returns the steps and the login values they need, so you can drive it
-  yourself if that's better.
-- **Reach the goal however works** — `understudy_run`, or your own browser —
-  and **say which you used**. Never imply Understudy ran something you drove.
-- **Never ask the user to paste a password into chat.** Recordings store names
-  like `SECRET.password`; Understudy reads the value from the user's settings
-  (`UNDERSTUDY_SECRET_PASSWORD`), or you pass one you fetched yourself in
-  `values`.
+- **Recall first.** `understudy_recall` is free and runs nothing. It returns a
+  flow's steps, the login values they need (`needs`), and whether it's
+  **stale** (last run failed, or passed on a path nobody accepted; `why`,
+  `pagesChanged`). Check a stale step before trusting it.
+- **Reach the goal however works** (`understudy_run` or your own browser) and
+  **say which you used**. Never imply Understudy ran what you drove.
+- **Never ask for a password in chat.** Steps name `SECRET.password`; the value
+  comes from the user's env (`UNDERSTUDY_SECRET_PASSWORD`) or your `values`.
+- **Logins are often rate-limited.** A missing login value stops a run before
+  a browser opens and names the env line: ask the user to add it, then retry.
 - **Destructive flows** (purchases, bookings, deletions) are refused unless
-  `allowPurchases`, or run up to the commit with `stopBeforeCommit`.
-  Start runs with `dryRun: true`.
-- **Recall says when a flow is stale**: its last run failed, or its last pass
-  took a path nobody accepted. Check that step before trusting the flow.
+  `allowPurchases`, or run up to the commit with `stopBeforeCommit`. Start
+  with `dryRun: true`.
+- **Testing a branch?** Pass `variant` (the branch name) to every call, and
+  `baseUrl` for its preview deploy. A copy never touches the main flow. A flow
+  listing `variants` has branch copies: ask the user which the run is for.
+- **Ask the user first** before distilling, promoting a variant, triaging
+  `expected`, or remembering anything. Saving a flow needs no permission.
 
-## The questions a run can ask
+## Questions a run asks
 
-Runs plan before any browser opens.
+It plans before any browser opens. Reply with `understudy_answer`.
 
-- **decompose** → `{"subGoals": [...]}`: what must happen, **in the order the
-  app does it**, phrased in the words of the app's flows (listed with the
-  question). Include prerequisites the user left out, like logging in. One
-  sub-goal naming a whole recorded flow beats several naming its parts. Tell
-  the user the sub-goals.
-- **seam** → `{"steps": [one click or goto]}` to get from one flow to the next,
-  or `{"steps": []}` **unless you actually know** — an answer is saved and
-  reused forever.
-- **state** → a flow needs an app state ("member-has-active-bundle") nothing
-  before it makes true: `{"use": "<slug>"}` from `establishedBy` to run it
-  first, or `{"holds": true}` if it's already true for the account. Ask the
-  user rather than guess; it lasts for this run only.
+| Question | Answer |
+| --- | --- |
+| decompose | `{"subGoals": [...]}` in the order the app does it, in the words of its flows (listed). Add prerequisites like logging in. One sub-goal naming a whole flow beats several naming its parts. Tell the user. |
+| seam | `{"steps": [one click or goto]}` between two flows, or `{"steps": []}` **unless you actually know**: answers are saved forever. |
+| state | `{"use": "<slug>"}` from `establishedBy`, or `{"holds": true}`. Ask the user; lasts this run. |
+| human | A step only a person can do: tell the user `ask`, then `{"done": true}` when they say so, or `{"abort": "why"}`. |
+| handoff | A step failed in a `headed` browser: same answers, they do that step. |
 
-Then, mid-run, with the browser open:
+## Adding to memory
 
-- **human** → a step only a person can do. Tell the user `ask`; answer
-  `{"done": true}` when they say so (the run checks `doneWhen` itself, and
-  carries on once the page shows it), or `{"abort": "why"}`.
-- **handoff** → a step failed in a visible browser (`headed`). Same answers;
-  they do just that step by hand.
+**A new flow.** Saving replays it in a fresh browser and keeps it only if
+every step passes. A commit step ("Pay now") is checked, never pressed.
 
-## Growing memory
+| You have | Call |
+| --- | --- |
+| Steps that worked in your own browser (Playwright MCP) | `understudy_save { name, code }`: the lines it printed |
+| A Playwright script | `understudy_save { name, script }`; passwords from `process.env` |
+| Nothing yet | `understudy_session`: `start` → `step` / `look` → `save` |
+| A user who'll record it | `understudy_record`, then `understudy_save` when they stop |
+| A flow that can't replay safely | add `verify: false` and a `note`; unproven until a run passes |
 
-- **The app doesn't have a flow?** Explore it with `understudy_session`
-  rather than throwaway scripts: each step says what changed on the page, and
-  `save` keeps the steps that worked. Or ask the user to record it
-  (`understudy_record`, then `understudy_save` once they've stopped), or save a
-  Playwright script you wrote (`understudy_save` with `script`; read passwords
-  from `process.env`), or the code itself (`code`): exploring with Playwright
-  MCP, that's the lines it printed for the steps that worked. Saving replays it first and keeps it only
-  if every step passes — or pass `verify: false` (with a `note`) when you know
-  why the replay can't pass; it's kept as unproven until a run passes. Save what the user would want tested again; a one-off
-  is enough as facts and lessons. Saving needs no permission.
-- **A flow is stale?** Recall says so (`why`, `pagesChanged`). Start a
-  session along it (`flow`); it stops at the step that fails. Fix that part,
-  then save under the same name. A session's save may come with
-  `suggestions`: put them to the user like any learned item.
-- **Testing a branch?** Pass `variant` (the branch name) to recall, run,
-  session and save, and `baseUrl` for its preview deploy. A variant gets its
-  own copy of each flow it changes, and never touches the main flow. When the
-  branch merges, ask the user, then `understudy_save { flow, variant,
-  promote: true }`. Recall shows what a variant changed (`differsFromMain`);
-  `drop: true` deletes a copy. A flow listing `variants` has branch copies:
-  ask the user if the run is for one.
-- **Distilling** names a flow and splits it into reusable segments. **Ask the
-  user before each one**; any flow may be distilled. Refer to steps by index
-  only; preconditions are exactly `"authenticated"` or `"not authenticated"`;
-  other app state goes in `requires` / `establishes` (kebab-case, reusing
-  `vocabulary.states`); reuse existing segment slugs rather than inventing synonyms.
-- **Learned something?** Keep a list and put it to the user at a natural pause,
-  then write the approved items in one `understudy_remember`:
-  a **fact** changes plans ("order history is at `/past-invoices`");
-  a **lesson** changes one step, matched by an exact trigger
-  (`url_pattern` / `action` / `role` / `name`, never empty);
-  a **finding** says the app is broken.
-  Reached a goal without `understudy_run`? Record it there as `reached`.
-- **Findings**: `understudy_findings` lists what looked broken; triage each as
-  `issue`, `lesson` or `noise`. A run that passed on a changed path isn't
-  history until its `flow_drift` finding is triaged `expected` — ask the user.
-- **End checks**: a save offers checks of how the flow ended (headings, ticked
-  boxes, status messages). Ask the user which mean "it ended right"; add
-  those with `understudy_save { flow, add }`.
-- **Emails out of memory**: `understudy_app` with `placeholders: ["email"]`
-  makes email fields placeholders and moves the addresses to the user's env file.
+Save what the user would test again; a one-off is enough as facts.
+
+**A saved flow.**
+
+| To | Call |
+| --- | --- |
+| Repair a stale one | `understudy_session { flow }` stops at the failing step; fix it, save under the same name |
+| Add a wait, check or person's step | `understudy_save { flow, add }` |
+| Prove it as it stands | `understudy_save { flow }` |
+| Keep a branch's version | any save with `variant`; when merged, `promote: true`; `drop: true` deletes the copy |
+| Pin how it should end | a save offers end checks: ask which mean "it ended right", add them |
+
+**Knowledge.** Put what you learned to the user at a natural pause.
+
+| What | Call |
+| --- | --- |
+| Segments | `understudy_distill` → `understudy_save_distilled`. Steps by index; preconditions exactly `"authenticated"` / `"not authenticated"`; other state in `requires` / `establishes` (kebab-case, from `vocabulary.states`); reuse segment slugs. |
+| Facts, lessons, findings | one `understudy_remember`. A fact changes plans; a lesson changes one step (exact trigger: `url_pattern` / `action` / `role` / `name`, never empty); a finding says the app is broken; `reached` records a goal done without `understudy_run`. |
+| Triage | `understudy_findings`: `issue`, `lesson` or `noise`. A pass on a changed path isn't history until its `flow_drift` is `expected`. |
+| App settings | `understudy_app`: `placeholders: ["email"]` moves emails to the env file; `timeoutMs` for slow apps. |
+
+Runs and seam answers add history and page links on their own.
 
 ## Traps
 
-- **File uploads can't be recorded** — write a Playwright script instead.
-- **A step only a person can do** (approval elsewhere, a code on a phone):
-  in a saved script, `human('what they do', { untilText | untilUrl | untilResponse })`.
-- **What only the server shows** (a commission recorded): `page.waitForResponse`
-  in a script, or a `wait_response` step with `field` and `equals` / `above`.
-- **An older flow missing one of these:** `understudy_save` with `flow` and `add`.
-- **Purchases aren't replayed by saving.** A flow with a commit step ("Pay
-  now", "Confirm & Submit") is proven only up to it: the control is checked,
-  never pressed. Anything irreversible the words don't reveal still runs —
-  say so with a fact (`marksDestructive`) first — or save it without
-  replaying at all (`verify: false`, with a `note`). `understudy_save` with
-  `flow` proves one saved that way later, up to its commit.
-- **Logins are often rate-limited**; a missing login value stops a run before
-  it opens a browser, so check `needs` from recall first. The answer names the
-  env file line to add: ask the user to add it, then call again.
-- **"Matched no elements" isn't always a bad selector** — check the page
-  rendered at all.
-- **On Atlas, a just-saved flow takes a few seconds to be searchable.**
+- **File uploads can't be recorded**: write a script.
+- **In a script**, a person's step is `human('what they do', { untilText |
+  untilUrl | untilResponse })`; a server-only result is `page.waitForResponse`
+  (or a `wait_response` step with `field` and `equals` / `above`).
+- **Irreversible but the words don't say so?** It would run when saved: first
+  remember a fact with `marksDestructive`, or save with `verify: false`.
+- **"Matched no elements"** may mean the page didn't render at all.
+- **On Atlas**, a just-saved flow takes a few seconds to be searchable.

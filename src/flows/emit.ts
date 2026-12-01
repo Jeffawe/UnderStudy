@@ -28,8 +28,13 @@ export interface Emitted {
 }
 
 const quote = (s: string) => `'${s.replace(/\\/g, '\\\\').replace(/'/g, "\\'")}'`;
-/** SECRET.password → UNDERSTUDY_SECRET_PASSWORD: the same variable replay reads, so one setting serves both. */
-const envName = valueEnvName;
+/**
+ * The variable a test reads a login value from: SECRET.password →
+ * UNDERSTUDY_SECRET_PASSWORD, the same one replay reads, so one setting serves
+ * both. `ENV.X` came from a script that read `process.env.X`, so the test reads
+ * X — the variable that script's author actually set.
+ */
+export const envName = (ref: string) => (ref.startsWith('ENV.') ? ref.slice(4) : valueEnvName(ref));
 const describe = (s: Step) => `${s.action} ${s.role ?? ''} ${s.name ?? s.testId ?? s.css ?? ''}`.replace(/\s+/g, ' ').trim();
 
 /**

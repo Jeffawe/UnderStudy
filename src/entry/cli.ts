@@ -24,7 +24,7 @@ import { readFile, writeFile, mkdir, chmod } from 'node:fs/promises';
 import { join, resolve as resolvePath } from 'node:path';
 import { existsSync } from 'node:fs';
 import { chromium } from 'playwright';
-import { emitFlow, type Framework } from '../flows/emit.js';
+import { emitFlow, envName as emitEnvName, type Framework } from '../flows/emit.js';
 import { editFlow, recordingFrom, proveAndSave, proveByRun, proveFlow, type ProveAndSave } from '../flows/save.js';
 import type { Flow } from '../store/types.js';
 import { acceptPaths, recordRun, type RecordedRun } from '../flows/runs.js';
@@ -696,6 +696,7 @@ async function runSavedFlow(app: string, slug: string, flags: Flags, how: { mode
   if (flow.proven === false) console.log(`note: '${slug}' is UNPROVEN (${flow.unprovenBecause}) — this run will tell.\n`);
   const baseUrl = str(flags.get('base-url'));
   const recording = baseUrl ? rebase(recordingFrom(flow), baseUrl) : recordingFrom(flow);
+  if (baseUrl) console.log(`against  ${new URL(recording.startUrl).origin} (saved on ${new URL(flow.startUrl).origin})\n`);
   if (commit) console.log(`stopping before step ${commit.index}: ${commit.reason}\n`);
   const result = await executeWithReport(recording, flags, { useLessons: true, ...(commit ? { stopBefore: recording.events[commit.index]!.seq } : {}) });
   printReplay(result);
@@ -1096,7 +1097,7 @@ async function saveAndReport(recording: RawRecording, title: string, opts: Omit<
   for (const c of out.placeholders.converted) console.log(`\nemail    uses ${c.placeholder} (value in ${c.valueIn}) — this app keeps emails out of memory`);
   console.log(`\nsaved    ${flow.app}/${flow.slug}  (${flow.steps.length} steps${flow.embedding ? ', searchable by meaning' : ''})`);
   if (flow.proven === false) console.log(`         UNPROVEN — ${flow.unprovenBecause}. The first run that passes proves it.`);
-  if (flow.destructive) console.log(`         DESTRUCTIVE — ${flow.destructiveBecause}. Replays need --allow-purchases.`);
+  if (flow.destructive) console.log(`         DESTRUCTIVE — ${flow.destructiveBecause}. Replays need --until-commit (up to it) or --allow-purchases.`);
   const upTo = provenUpToNote(flow);
   if (upTo) console.log(`         ${upTo}`);
   const ends = out.proven?.result.endChecks;
@@ -1222,7 +1223,7 @@ async function cmdEmit(positional: string[], flags: Flags) {
     console.log(`wrote ${file}`);
   } else console.log(out.code);
   for (const w of out.warnings) console.error(`warning: ${w}`);
-  if (out.requiredValues.length) console.error(`reads from the environment: ${out.requiredValues.map(valueEnvName).join(', ')}`);
+  if (out.requiredValues.length) console.error(`reads from the environment: ${out.requiredValues.map(emitEnvName).join(', ')}`);
 }
 
 // --- recordings --------------------------------------------------------------

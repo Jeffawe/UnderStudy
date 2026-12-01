@@ -65,6 +65,8 @@ What changed in each release of `@jeffawe/understudy`. Newest first.
   "Pay" and "Place order".
 
 ### Fixed
+- `understudy emit` reads a login value a script got from `process.env.X`
+  from `X` again. It used to read `UNDERSTUDY_ENV_X`, which nobody sets.
 - An imported `press('Enter')` in a password field was stored as the
   password, so replay pressed the password instead of Enter. Re-save flows
   imported that way.

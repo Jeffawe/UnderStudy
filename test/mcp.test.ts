@@ -339,3 +339,30 @@ test('save from code: the lines Playwright MCP printed, as they came — proven,
   const both = await client.callTool({ name: 'understudy_save', arguments: { app: 'shop', name: 'x', code, script: '/nope.ts' } });
   assert.match(text(both), /not both/);
 });
+
+test('variants over MCP: save a copy, recall names it, drop deletes it, promote makes it main', { timeout: 180_000 }, async () => {
+  const call = async (name: string, args: Record<string, unknown>) => {
+    const r = await client.callTool({ name, arguments: args });
+    return { error: r.isError === true, body: (() => { try { return JSON.parse(text(r)); } catch { return text(r); } })() };
+  };
+  const login = [`await page.goto('${shop.url}');`, "await page.getByRole('textbox', { name: 'Username' }).fill('demo');",
+    "await page.getByRole('textbox', { name: 'Password' }).fill('x');", "await page.getByRole('button', { name: 'Log in' }).click();"];
+  const main = await call('understudy_save', { app: 'vshop', name: 'Open my page', code: [...login, "await page.getByRole('link', { name: 'Profile' }).click();"].join('\n') });
+  assert.equal(main.body.saved, true, JSON.stringify(main.body));
+  const copy = await call('understudy_save', { app: 'vshop', name: 'Open my page', slug: 'open-my-page', variant: 'pr-3', code: [...login, "await page.getByRole('link', { name: 'Cart' }).click();"].join('\n') });
+  assert.equal(copy.body.saved, true, JSON.stringify(copy.body));
+  assert.deepEqual((await call('understudy_recall', { app: 'vshop', goal: 'open-my-page' })).body.best.variants, ['pr-3']);
+
+  const dropped = await call('understudy_save', { app: 'vshop', flow: 'open-my-page', variant: 'pr-3', drop: true });
+  assert.deepEqual(dropped.body, { flow: 'open-my-page', variant: 'pr-3', dropped: true });
+  assert.equal((await call('understudy_recall', { app: 'vshop', goal: 'open-my-page' })).body.best.variants, undefined);
+  const promoteGone = await call('understudy_save', { app: 'vshop', flow: 'open-my-page', variant: 'pr-3', promote: true });
+  assert.equal(promoteGone.error, true, 'nothing left to promote');
+  assert.match(String(promoteGone.body), /no variant "pr-3"/);
+
+  await call('understudy_save', { app: 'vshop', name: 'Open my page', slug: 'open-my-page', variant: 'pr-3', code: [...login, "await page.getByRole('link', { name: 'Cart' }).click();"].join('\n') });
+  const promoted = await call('understudy_save', { app: 'vshop', flow: 'open-my-page', variant: 'pr-3', promote: true });
+  assert.equal(promoted.body.replaced, true, JSON.stringify(promoted.body));
+  const now = await call('understudy_recall', { app: 'vshop', goal: 'open-my-page' });
+  assert.equal(now.body.steps.at(-1).name, 'Cart', 'the copy is the main flow now');
+});

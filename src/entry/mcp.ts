@@ -34,7 +34,7 @@ import { startExtensionRecorder, extensionDir, type ExtensionRecorder } from '..
 import { saveRecording, loadRecording, recordingPath } from '../core/recording-store.js';
 import { editFlow, proveAndSave, proveFlow, type SaveOutcome } from '../flows/save.js';
 import type { RawRecording } from '../core/recording.js';
-import { promoteVariant } from '../flows/variants.js';
+import { dropVariant, promoteVariant } from '../flows/variants.js';
 import { startSession, step as sessionStep, look as sessionLook, saveSession, closeSession, closeAllSessions } from '../flows/session.js';
 import type { Flow } from '../store/types.js';
 import type { EndCheck } from '../core/replay.js';
@@ -351,11 +351,17 @@ server.registerTool('understudy_save', {
     intent: z.string().optional(), slug: z.string().optional(), values,
     variant: variant.describe('Save as this branch\'s copy; the main flow is untouched.'),
     promote: z.boolean().optional().describe('With flow and variant: make the variant the main flow (the branch merged).'),
+    drop: z.boolean().optional().describe('With flow and variant: delete the copy; the variant uses the main flow again.'),
     verify: z.boolean().optional().describe('A commit step (a purchase) is replayed only up to, never pressed. false: keep it with no replay, unproven until a run passes.'),
     note: z.string().optional().describe('With verify false: why, e.g. what you checked yourself.'),
   },
 }, (a) => wrap(async () => {
   if (a.flow) {
+    if (a.drop && a.promote) throw new Error('drop or promote, not both');
+    if (a.drop) {
+      if (!a.variant) throw new Error('drop needs the variant whose copy to delete');
+      return dropVariant(a.app, a.flow, a.variant);
+    }
     if (a.promote) {
       if (!a.variant) throw new Error('promote needs the variant to make the main flow');
       const p = await promoteVariant(a.app, a.flow, a.variant);
