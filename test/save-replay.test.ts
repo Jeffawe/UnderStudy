@@ -121,7 +121,10 @@ test('recall finds the saved flow by name and by words, and refuses to guess', a
   assert.equal(byWords.best?.slug, 'open-the-cart');
   // Enough to drive it yourself: the steps, and where the password comes from — never the password.
   assert.equal(byWords.steps?.length, 5);
-  assert.deepEqual(byWords.steps?.[2], { n: 2, action: 'fill', role: 'textbox', name: 'Password', placeholder: 'SECRET.password' });
+  const { id, ...password } = byWords.steps![2]!;
+  assert.match(id!, /^[0-9a-z]{4}$/, 'each step has an id an edit can name');
+  assert.deepEqual(password, { n: 2, action: 'fill', role: 'textbox', name: 'Password', placeholder: 'SECRET.password' });
+  assert.equal(new Set(byWords.steps!.map((s) => s.id)).size, 5, 'no two steps share one');
   assert.deepEqual(byWords.needs, [{ placeholder: 'SECRET.password', readFrom: ['UNDERSTUDY_SHOP_SECRET_PASSWORD', 'UNDERSTUDY_SECRET_PASSWORD'], set: false }]);
   assert.equal(JSON.stringify(byWords).includes(values['SECRET.password']), false);
 

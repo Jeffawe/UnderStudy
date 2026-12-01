@@ -6,9 +6,12 @@ remembers. It calls no model: you answer its questions.
 ## Rules
 
 - **Recall first.** `understudy_recall` is free and runs nothing. It returns a
-  flow's steps, the login values they need (`needs`), and whether it's
-  **stale** (last run failed, or passed on a path nobody accepted; `why`,
-  `pagesChanged`). Check a stale step before trusting it.
+  flow's steps (each with an `id`), the login values they need (`needs`), its
+  `{{variables}}` and their defaults (`vars`), and whether it's **stale** (last
+  run failed, or passed on a path nobody accepted; `why`, `pagesChanged`).
+  Check a stale step before trusting it.
+- **Another value?** Pass it in `values` (`{"bundle": "Starter"}`); unpassed
+  variables use their defaults. One run per value.
 - **Reach the goal however works** (`understudy_run` or your own browser) and
   **say which you used**. Never imply Understudy ran what you drove.
 - **Never ask for a password in chat.** Steps name `SECRET.password`; the value
@@ -55,7 +58,10 @@ Save what the user would test again; a one-off is enough as facts.
 
 | To | Call |
 | --- | --- |
+| Fix a step you know is wrong | `understudy_save { flow, edit: [{ at, set }] }` (`at`: index or id; `null` clears a field) or `{ at, remove: true }`; it replays at once |
 | Repair a stale one | `understudy_session { flow }` stops at the failing step; fix it, save under the same name |
+| Make a value a variable | `edit` the step's `name` or `value` to `"{{bundle}}"` and pass `vars: {"bundle": "Family"}`, the value it was recorded with |
+| Make a follow-up of a flow | save the whole path with `extends: "<flow>"`: it keeps that flow's steps by reference, and adds only its own (one level; never removes). Steps marked `from` are that flow's: change them there |
 | Add a wait, check or person's step | `understudy_save { flow, add }` |
 | Prove it as it stands | `understudy_save { flow }` |
 | Keep a branch's version | any save with `variant`; when merged, `promote: true`; `drop: true` deletes the copy |
@@ -75,7 +81,8 @@ Runs and seam answers add history and page links on their own.
 ## Traps
 
 - **File uploads can't be recorded**: write a script.
-- **In a script**, a person's step is `human('what they do', { untilText |
+- **In a script**, `` `${bundle} bundle` `` with `const bundle = 'Family'` is
+  a variable defaulting to Family. A person's step is `human('what they do', { untilText |
   untilUrl | untilResponse })`; a server-only result is `page.waitForResponse`
   (or a `wait_response` step with `field` and `equals` / `above`).
 - **Irreversible but the words don't say so?** It would run when saved: first

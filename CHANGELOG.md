@@ -2,6 +2,43 @@
 
 What changed in each release of `@jeffawe/understudy`. Newest first.
 
+## Unreleased
+
+**Upgrade every machine that shares a database.** Steps get ids the first time
+a newer version opens it, and flows can carry `vars` and `extends`, which
+older versions ignore.
+
+### Added
+- **Step edits.** `understudy_save { flow, edit }` (and `understudy edit --at
+  … --set '{…}' | --remove`) changes a saved step's fields or removes it, so a
+  repair is one call. Steps are named by index or by id; a flow is replayed
+  straight after, and is unproven until a run passes.
+- **Step ids.** Every step has a short `id` (recall shows it) that stays with
+  it when steps around it change, and when the flow is saved again.
+- **Variables.** A step's `name` or `value` can hold `{{bundle}}`, with the
+  flow's default in `vars` (the value it was proven with). A run passes
+  `values: {"bundle": "Starter"}` to use another. Runs with other values are
+  kept apart in history, don't prove the flow, and a failure says which values
+  it used. `understudy_save { flow, vars }` / `--var bundle=Family` sets them.
+- **Flows that extend another.** Saving with `extends: "<flow>"` keeps that
+  flow's steps by reference and adds the recording's own between them. When
+  that flow changes, every flow extending it is rebuilt and must be proven
+  again; one whose own steps lost their place says so instead of guessing.
+  One level only, and only adding. Segments cut from it follow the rebuild.
+- **Variables in scripts.** Script import reads `` `${bundle} bundle` `` and a
+  bare `bundle` as a variable, defaulting to the script's own
+  `const bundle = 'Family'`. `emit` writes them back the same way, so an
+  exported test reads back as the same flow.
+
+### Changed
+- A run with other values than the defaults doesn't expect the flow's
+  recorded pages from the first step those values change, so it doesn't
+  report pages it was never going to see.
+- A run says which `values` no step used (`ignoredValues`), usually a misspelt
+  variable.
+- Shorter descriptions on `understudy_calibrate`, `understudy_findings` and
+  `understudy_session` to make room under the tool size limit.
+
 ## 0.5.1 — 2026-12-01
 
 ### Fixed

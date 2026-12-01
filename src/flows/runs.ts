@@ -42,6 +42,8 @@ export async function recordRun(opts: {
   mode?: 'replay' | 'run';
   /** Run with this variant's flows. Its history is compared with its own runs only. */
   variant?: string;
+  /** Values it used for `{{variables}}` other than the defaults. Compared only with runs that used the same. */
+  vars?: Record<string, string>;
   /** What was asked for. Defaults to the flow's slug. */
   goal?: string;
   /** The flows run, in order, when it was more than one. Defaults to [flow]. */
@@ -60,13 +62,14 @@ export async function recordRun(opts: {
 }): Promise<RecordedRun> {
   const { app, flow, result, steps } = opts;
   const plan = opts.plan ?? [flow];
+  const vars = opts.vars && Object.keys(opts.vars).length ? opts.vars : undefined;
   const c = await collections();
   const now = new Date();
 
   // 1. Drift, against the most recent passed runs of this flow — however it
   // was started, it walked the same steps.
   const history = await c.runs
-    .find({ app, plan, ...runsOf(opts.variant), mode: { $in: ['replay', 'run'] }, status: 'passed', stoppedBefore: { $exists: false }, accepted: { $ne: false }, ...(opts.runId ? { _id: { $ne: opts.runId } } : {}) }, { projection: { sigSequence: 1 } })
+    .find({ app, plan, ...runsOf(opts.variant), vars: vars ?? { $exists: false }, mode: { $in: ['replay', 'run'] }, status: 'passed', stoppedBefore: { $exists: false }, accepted: { $ne: false }, ...(opts.runId ? { _id: { $ne: opts.runId } } : {}) }, { projection: { sigSequence: 1 } })
     .sort({ startedAt: -1 })
     .limit(LOOKBACK)
     .toArray();
@@ -117,6 +120,7 @@ export async function recordRun(opts: {
     goal: opts.goal ?? flow,
     mode: opts.mode ?? 'replay',
     ...(opts.variant ? { variant: opts.variant } : {}),
+    ...(vars ? { vars } : {}),
     status: result.ok ? 'passed' : 'failed',
     plan,
     steps: result.steps.map((s) => {
@@ -160,8 +164,10 @@ export async function acceptPaths(app: string, fingerprints: string[]): Promise<
   if (!pending.length) return { runs: 0, flows: [] };
   await c.runs.updateMany({ _id: { $in: pending.map((r) => r._id!) } }, { $unset: { accepted: '' } });
 
+  // The pages each flow expects are its defaults' pages: a run with other values doesn't set them.
   const newest = pending.at(-1)!;
   const updated: string[] = [];
+  if (newest.vars) return { runs: pending.length, flows: updated };
   for (const [i, slug] of newest.plan.entries()) {
     const flow = await resolveFlow(app, slug, newest.variant);
     if (!flow) continue;

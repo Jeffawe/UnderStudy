@@ -7,6 +7,7 @@
  * parser library would be more code than it saves.
  */
 
+import { overridesOf, varsOf, withDefaults } from '../core/vars.js';
 import { recordLive } from '../adapters/recorder/live.js';
 import { parseScript } from '../adapters/recorder/script.js';
 import { startExtensionRecorder, DEFAULT_PORT, extensionDir, firefoxExtensionDir } from '../adapters/recorder/extension.js';
@@ -25,7 +26,8 @@ import { join, resolve as resolvePath } from 'node:path';
 import { existsSync } from 'node:fs';
 import { chromium } from 'playwright';
 import { emitFlow, envName as emitEnvName, type Framework } from '../flows/emit.js';
-import { editFlow, recordingFrom, proveAndSave, proveByRun, proveFlow, type ProveAndSave } from '../flows/save.js';
+import { editFlow, recordingFrom, proveAndSave, proveByRun, proveFlow, slugify, type FlowChange, type ProveAndSave } from '../flows/save.js';
+import { extendRecording } from '../flows/extend.js';
 import type { Flow } from '../store/types.js';
 import { acceptPaths, recordRun, type RecordedRun } from '../flows/runs.js';
 import { listFindings, triage, type Verdict } from '../flows/findings.js';
@@ -68,6 +70,9 @@ COMMANDS
   edit <app> <flow> --before <n> --step '<json>'
                         add a step to a saved flow: a person's step or a wait, e.g.
                         '{"action":"human","value":"Accept the visit","hints":{"untilText":"Accepted"}}'
+  edit <app> <flow> --at <n|id> --set '<json>'   (or --remove)
+                        change a step's fields (null clears one), or remove it;
+                        a name or value may use {{var}}, with --var var=default
   findings <app>        what looked broken, most severe first
   recall <app> "<goal>" what memory knows about a goal — nothing runs
   run <app> "<goal>"    find the flow that does the goal, and run it
@@ -109,6 +114,8 @@ REPLAY and SAVE
   --base-url <url>      run against the app at this address, e.g. a preview deploy
 
 SAVE
+  --extends <flow>      it is that flow plus steps of its own: it follows that
+                        flow's changes (the recording must do all of its steps)
   --slug <name>         the flow's short name (default: made from the name)
   --intent <text>       what the flow is for, if different from its name
   --force               save even though the proving replay failed
@@ -649,6 +656,7 @@ async function executeWithReport(recording: RawRecording, flags: Flags, opts: { 
     console.log('  re-record with --arm-manually to refresh it.\n');
   }
   if (x.lessons?.fired) console.log(`lessons  ${x.lessons.fired} fired, ${x.lessons.helped} on steps that have failed before\n`);
+  if (x.unusedValues?.length) console.log(`note     no step uses ${x.unusedValues.join(', ')} — misspelt? It was ignored\n`);
   return x.result;
 }
 
@@ -680,7 +688,7 @@ async function runSavedFlow(app: string, slug: string, flags: Flags, how: { mode
 
   // Up to the commit: the first step that commits something, counting facts.
   const untilCommit = flags.has('until-commit') && !flags.has('allow-purchases');
-  const commit = untilCommit ? commitSteps(flow.steps, await destructiveControls(app))[0] : undefined;
+  const commit = untilCommit ? commitSteps(withDefaults(flow.steps, { ...flow.vars, ...valuesFromFlags(flags) }), await destructiveControls(app))[0] : undefined;
 
   // The safety gate: a destructive flow does something real every time it runs.
   if (!flags.has('allow-purchases') && !untilCommit) {
@@ -688,7 +696,7 @@ async function runSavedFlow(app: string, slug: string, flags: Flags, how: { mode
       fail(`'${slug}' is marked destructive (${flow.destructiveBecause}) — running it may place a real order`, 'pass --until-commit to run up to that step, or --allow-purchases if running it is genuinely fine');
     }
     const controls = await destructiveControls(app);
-    const hit = flow.steps.find((s) => s.name && ['click', 'press', 'dispatch_click'].includes(s.action) && controls.has(s.name.toLowerCase()));
+    const hit = withDefaults(flow.steps, { ...flow.vars, ...valuesFromFlags(flags) }).find((s) => s.name && ['click', 'press', 'dispatch_click'].includes(s.action) && controls.has(s.name.toLowerCase()));
     if (hit) fail(`'${slug}' clicks "${hit.name}", which a fact says commits something real: ${controls.get(hit.name!.toLowerCase())}`, 'pass --allow-purchases if that is genuinely fine');
   }
 
@@ -700,11 +708,12 @@ async function runSavedFlow(app: string, slug: string, flags: Flags, how: { mode
   if (commit) console.log(`stopping before step ${commit.index}: ${commit.reason}\n`);
   const result = await executeWithReport(recording, flags, { useLessons: true, ...(commit ? { stopBefore: recording.events[commit.index]!.seq } : {}) });
   printReplay(result);
+  const vars = overridesOf(varsOf(flow.steps), flow.vars, valuesFromFlags(flags));
   const run = await recordRun({
     app, flow: slug, result, steps: flow.steps, mode: how.mode, ...(how.goal ? { goal: how.goal } : {}), ...(flow.proven === false ? { unproven: true } : {}),
-    ...(variant ? { variant } : {}),
+    ...(variant ? { variant } : {}), vars,
   });
-  if (await proveByRun(app, slug, result, 0, variant)) console.log(`\nproven   '${slug}' passed, so it's no longer marked unproven`);
+  if (await proveByRun(app, slug, result, 0, variant, vars)) console.log(`\nproven   '${slug}' passed, so it's no longer marked unproven`);
   printRunReport(run);
   if (!result.ok) process.exitCode = 3;
 }
@@ -927,10 +936,16 @@ async function cmdSave(positional: string[], flags: Flags) {
   if (!hash || !titleWords.length) {
     fail('save needs a recording hash and a name', 'understudy save <hash> "log in as a member"');
   }
-  const recording = await loadRecording(hash).catch(() => fail(`no recording '${hash}'`, 'understudy recordings'));
+  const loaded = await loadRecording(hash).catch(() => fail(`no recording '${hash}'`, 'understudy recordings'));
   const slug = str(flags.get('slug'));
   const intent = str(flags.get('intent'));
+  const base = str(flags.get('extends'));
+  const ext = base
+    ? await extendRecording(loaded, base, { slug: slug ?? slugify(titleWords.join(' ')), ...(variantFlag(flags) ? { variant: variantFlag(flags)! } : {}) }).catch((e: Error) => fail(e.message))
+    : undefined;
+  const recording = ext?.recording ?? loaded;
   await saveAndReport(recording, titleWords.join(' '), {
+    ...(ext ? { extends: ext.extends } : {}),
     values: valuesFromFlags(flags), headed: flags.has('headed'),
     verify: !flags.has('no-verify'), force: flags.has('force'),
     ...(slug ? { slug } : {}), ...(intent ? { intent } : {}),
@@ -1117,16 +1132,41 @@ function provenUpToNote(flow: Flow): string | undefined {
     'A full run with --allow-purchases proves the rest.';
 }
 
-/** `edit <app> <flow> --before n --step '{…}'`: add a person's step or a wait to a saved flow. */
+/**
+ * `edit <app> <flow>`: add a person's step or a wait (--before n --step '{…}'),
+ * change or remove a step (--at n|id --set '{…}' | --remove), set {{var}}
+ * defaults (--var name=value). One call, all checked before anything changes.
+ */
 async function cmdEdit(positional: string[], flags: Flags) {
   const app = positional[0] ?? fail('edit needs an app and a flow', `understudy edit myapp book-a-visit --before 3 --step '{"action":"human","value":"…"}'`);
   const slug = positional[1] ?? fail('edit needs a flow', `understudy flows ${app}`);
-  const before = Number(str(flags.get('before')) ?? fail('edit needs --before <step index>'));
-  const raw = str(flags.get('step')) ?? fail(`edit needs --step '<json>'`);
-  let step: Record<string, unknown>;
-  try { step = JSON.parse(raw); } catch { fail(`--step isn't JSON: ${raw}`); }
-  const flow = await editFlow(app, slug, [{ before, step: step! }], variantFlag(flags)).catch((e: Error) => fail(e.message));
-  console.log(`added    step ${before} to ${app}/${slug} (${flow.steps.length} steps now)`);
+  const json = (flag: string): Record<string, unknown> => {
+    const raw = str(flags.get(flag))!;
+    try { return JSON.parse(raw); } catch { return fail(`--${flag} isn't JSON: ${raw}`); }
+  };
+  const change: FlowChange = {};
+  if (flags.has('step')) {
+    const before = Number(str(flags.get('before')) ?? fail('--step needs --before <step index>'));
+    change.add = [{ before, step: json('step') }];
+  }
+  if (flags.has('at')) {
+    const raw = str(flags.get('at')) ?? fail('--at needs a step index or id');
+    const at = /^\d+$/.test(raw) ? Number(raw) : raw;
+    if (flags.has('remove') === flags.has('set')) fail('--at needs --set \'<json>\' or --remove — one of them');
+    change.edit = [flags.has('remove') ? { at, remove: true } : { at, set: json('set') }];
+  }
+  const vars = all(flags, 'var');
+  if (vars.length) {
+    change.vars = Object.fromEntries(vars.map((v) => {
+      const eq = v.indexOf('=');
+      if (eq < 0) fail('--var must be name=value');
+      return [v.slice(0, eq), v.slice(eq + 1)];
+    }));
+  }
+  if (!change.add && !change.edit && !change.vars) fail('edit needs --before/--step, --at with --set or --remove, or --var', `understudy edit ${app} ${slug} --at 3 --set '{"name":"{{bundle}} bundle"}' --var bundle=Family`);
+  const flow = await editFlow(app, slug, change, variantFlag(flags)).catch((e: Error) => fail(e.message));
+  console.log(`edited   ${app}/${slug}: ${flow.unprovenBecause?.replace(/^edited: | — .*$/g, '')} (${flow.steps.length} steps now)`);
+  if (flow.vars) console.log(`         variables: ${Object.entries(flow.vars).map(([k, v]) => `${k} = ${JSON.stringify(v)}`).join(', ')}`);
   console.log(`         UNPROVEN until a run passes — understudy prove ${app} ${slug}`);
 }
 

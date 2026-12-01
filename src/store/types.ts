@@ -145,11 +145,33 @@ export interface Flow {
   endState?: string;
   /** Each step's `expectedSig` is the page seen after it when the flow was proven. */
   steps: Step[];
+  /**
+   * Defaults for the `{{variables}}` its steps use — the values it was proven
+   * with. A run passes `values` to use others. See core/vars.ts.
+   */
+  vars?: Record<string, string>;
+  /**
+   * This flow is another flow plus steps of its own: a reference, so fixing
+   * the other flow fixes this one. `steps` and `vars` are the full result, so
+   * everything that reads a flow reads this one the same way. See flows/extend.ts.
+   */
+  extends?: FlowExtends;
   /** The text that gets embedded and searched: title + intent + outcome. */
   searchText: string;
   embedding?: number[];
   createdAt: Date;
   updatedAt: Date;
+}
+
+export interface FlowExtends {
+  /** The flow it starts as (its variant's copy, for a variant). */
+  flow: string;
+  /** Ids of the steps that are that flow's, as last copied. The rest of `steps` are this flow's own. */
+  inherited: string[];
+  /** Its own defaults: for its own steps, and where it picks differently from that flow. */
+  vars?: Record<string, string>;
+  /** Steps of that flow its own steps come after, which that flow no longer has. Until re-saved, it can't follow that flow's changes. */
+  lost?: string[];
 }
 
 export interface Page {
@@ -244,6 +266,12 @@ export interface Run {
   mode: 'run' | 'replay' | 'attributed';
   /** Run with this variant's flows, where it has them. Its history is its own. */
   variant?: string;
+  /**
+   * Values it used for the flows' `{{variables}}` that differ from their
+   * defaults, keys sorted. A run with other values walks other pages, so it
+   * is compared only with runs that used the same ones.
+   */
+  vars?: Record<string, string>;
   /**
    * The run stopped, as asked, before this step — the flow's commit — rather
    * than doing it. Its path is partial, so it is never drift history.

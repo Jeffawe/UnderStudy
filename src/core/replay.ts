@@ -22,6 +22,7 @@
  * first half of the thing that runs tests.
  */
 
+import { bindStep } from './vars.js';
 import { parseOutline, OUTLINE_MAX, type Control } from './outline.js';
 import { type Frame, type Locator, type Page, type Response } from 'playwright';
 import { openLease, type BrowserLease } from './browser.js';
@@ -194,7 +195,8 @@ export interface EndCheck {
 
 export interface ReplayOptions {
   /**
-   * Values for `valueRef` steps, e.g. `{ 'SECRET.password': 'hunter2' }`.
+   * Values for `valueRef` steps, e.g. `{ 'SECRET.password': 'hunter2' }`, and
+   * for the `{{variables}}` in steps (`{ bundle: 'Family' }`, see vars.ts).
    *
    * Recordings deliberately never store credentials, so a recording containing
    * a password CANNOT replay without them. That is the tradeoff working as
@@ -876,9 +878,14 @@ export class Stepper {
   }
 
   /** Run one step: lessons first, then the step, retried while it is safe to. */
-  async run(event: RawEvent, ctx: StepContext = {}): Promise<StepOutcome> {
+  async run(template: RawEvent, ctx: StepContext = {}): Promise<StepOutcome> {
     const { page, responses, sigSequence, escalations, visualChecks } = this;
     const { values = {}, visualCheck, onDecision, lessonsFor, onHuman } = this.opts;
+    // `{{bundle}}` → the value this run uses: from here on, the step is what it does.
+    let event: RawEvent;
+    try { event = bindStep(template, values); } catch (e) {
+      return { seq: template.seq, action: template.action, ok: false, durationMs: 0, error: (e as Error).message };
+    }
     // A step may say it needs longer than the rest (`hints.timeoutMs`): the
     // login that takes 15 s to become usable, without slowing every other step.
     const own = event.hints?.timeoutMs;

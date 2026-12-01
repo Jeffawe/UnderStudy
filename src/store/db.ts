@@ -10,6 +10,7 @@ import './settings.js'; // loads settings before anything reads them
 import { MongoClient, type Db, type Collection, type Document } from 'mongodb';
 import type { App, Flow, Page, Note, Finding, Run, EmbedderMeta } from './types.js';
 import { embedderConfig } from './embed.js';
+import { withIds } from '../core/step-ids.js';
 
 /** Vector length when no model has ever been configured. */
 const DEFAULT_DIMS = 1024;
@@ -153,6 +154,12 @@ export async function ensureSchema(): Promise<void> {
     for (const ix of indexes) {
       await d.collection(name).createIndex(ix.key, ix.unique ? { unique: true } : {});
     }
+  }
+
+  // Flows saved before steps had ids get them, once — an edit or an extending flow names steps by id.
+  const flows = d.collection<Flow>('flows');
+  for await (const f of flows.find({ 'steps.0': { $exists: true }, 'steps.id': { $exists: false } }, { projection: { steps: 1 } })) {
+    await flows.updateOne({ _id: f._id }, { $set: { steps: withIds(f.steps) } });
   }
 
   for (const name of VECTOR_COLLECTIONS) {

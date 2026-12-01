@@ -9,7 +9,7 @@
  * Saving the same name again replaces the flow — re-record, re-save, done.
  */
 
-import { checkVariant, flowKey, MAIN, resolveFlow } from './variants.js';
+import { checkVariant, flowKey, resolveFlow } from './variants.js';
 import type { RawRecording } from '../core/recording.js';
 import type { ReplayResult } from '../core/replay.js';
 import type { Flow, Step } from '../store/types.js';
@@ -21,6 +21,12 @@ import { destructiveControls } from '../memory/notes.js';
 import { forgetSessionById } from '../core/auth-cache.js';
 import { recordRun, type RecordedRun } from './runs.js';
 import { applyPlaceholders, type Applied } from '../memory/placeholders.js';
+import { stepKey, withIds } from '../core/step-ids.js';
+import { varsOf, VAR_NAME, withDefaults } from '../core/vars.js';
+import { applyEdits, type StepEdit } from './steps.js';
+import { inheritedProblems, refreshExtenders } from './extend.js';
+import { moveSegments } from './segments.js';
+import type { FlowExtends } from '../store/types.js';
 
 /** "Log in as a member!" → "log-in-as-a-member" */
 export function slugify(title: string): string {
@@ -67,6 +73,7 @@ export function recordingFrom(flow: Flow): RawRecording {
     startUrl: flow.startUrl,
     createdAt: flow.updatedAt.toISOString(),
     hash: flow.recording,
+    ...(flow.vars ? { vars: flow.vars } : {}),
     ...(flow.requiresSession
       ? { entry: { requiresSession: true, ...(flow.startState ? { startState: flow.startState } : {}), ...(flow.session ? { session: flow.session } : {}) } }
       : {}),
@@ -86,6 +93,8 @@ export interface SaveOptions {
   madeBy?: 'user' | 'agent';
   /** Set when it's being kept without a passing replay: why. Marks the flow unproven. */
   unproven?: string;
+  /** It extends another flow (flows/extend.ts): the recording is already lined up against it. */
+  extends?: FlowExtends;
 }
 
 export async function saveFlow(recording: RawRecording, result: ReplayResult, opts: SaveOptions): Promise<Flow> {
@@ -97,8 +106,11 @@ export async function saveFlow(recording: RawRecording, result: ReplayResult, op
   const variant = checkVariant(opts.variant);
   const key = flowKey(app, slug, variant);
 
-  const steps = stepsFrom(recording, result);
-  const why = flowDestructiveReason(steps);
+  // Ids carried over from the version this replaces, so whatever points at its steps still does.
+  const previous = await flows.findOne(key, { projection: { steps: 1, vars: 1 } });
+  const steps = withIds(stepsFrom(recording, result), previous?.steps);
+  const vars = defaultsFor(steps, recording.vars);
+  const why = flowDestructiveReason(withDefaults(steps, vars));
   const upTo = stoppedAt(recording, result);
   const intent = opts.intent ?? opts.title;
   const searchText = [opts.title, intent !== opts.title ? intent : ''].filter(Boolean).join('. ');
@@ -127,6 +139,8 @@ export async function saveFlow(recording: RawRecording, result: ReplayResult, op
     ...(result.sigSequence.length && upTo === undefined ? { endState: result.sigSequence.at(-1)! } : {}),
     ...(upTo !== undefined && !opts.unproven ? { provenUpTo: upTo } : {}),
     steps,
+    ...(vars ? { vars } : {}),
+    ...(opts.extends ? { extends: opts.extends } : {}),
     searchText,
     ...(embedding ? { embedding } : {}),
     ...(opts.unproven ? { proven: false, unprovenBecause: opts.unproven } : {}),
@@ -142,6 +156,8 @@ export async function saveFlow(recording: RawRecording, result: ReplayResult, op
   if (!opts.unproven) { unset.proven = ''; unset.unprovenBecause = ''; }
   if (upTo === undefined || opts.unproven) unset.provenUpTo = '';
   if (upTo !== undefined) unset.endState = '';
+  if (!vars) unset.vars = '';
+  if (!opts.extends) unset.extends = '';
   await flows.updateOne(
     key,
     { $set: flow, $setOnInsert: { createdAt: now }, ...(Object.keys(unset).length ? { $unset: unset } : {}) },
@@ -155,7 +171,26 @@ export async function saveFlow(recording: RawRecording, result: ReplayResult, op
     { upsert: true },
   );
 
+  // Flows that extend this one follow it — when what it does changed.
+  const changed = previous && (
+    previous.steps.length !== steps.length || previous.steps.some((p, i) => stepKey(p) !== stepKey(steps[i]!))
+    || JSON.stringify(previous.vars ?? {}) !== JSON.stringify(vars ?? {}));
+  if (changed) await refreshExtenders(app, slug);
+
   return (await flows.findOne(key))!;
+}
+
+/**
+ * The defaults for the `{{variables}}` these steps use, from the values it
+ * was proven with. Every variable needs one: the default is what a run uses
+ * when nobody passes a value, and it must be a value that worked.
+ */
+function defaultsFor(steps: Step[], values: Record<string, string> | undefined): Record<string, string> | undefined {
+  const used = varsOf(steps);
+  if (!used.length) return undefined;
+  const missing = used.filter((v) => values?.[v] === undefined);
+  if (missing.length) throw new Error(`not saved — ${missing.map((v) => `{{${v}}}`).join(', ')} ha${missing.length === 1 ? 's' : 've'} no value: pass ${missing.map((v) => `"${v}": "…"`).join(', ')} in values; it becomes the default`);
+  return Object.fromEntries(used.map((v) => [v, values![v]!]));
 }
 
 export interface ProveAndSave extends SaveOptions {
@@ -186,6 +221,9 @@ export type SaveOutcome =
  * then as unproven. With verify: false there's no replay at all.
  */
 export async function proveAndSave(recording: RawRecording, opts: ProveAndSave): Promise<SaveOutcome> {
+  // A value passed for a {{variable}} is what it's proven with, so it becomes the default.
+  const used = varsOf(recording.events).filter((v) => opts.values?.[v] !== undefined);
+  if (used.length) recording = { ...recording, vars: { ...recording.vars, ...Object.fromEntries(used.map((v) => [v, opts.values![v]!])) } };
   if (opts.verify === false) {
     // No replay, so nothing can say whether a copied sign-in is needed. Unless
     // the user said it is (ticked "I'm signed in here"), don't keep it.
@@ -205,7 +243,7 @@ export async function proveAndSave(recording: RawRecording, opts: ProveAndSave):
   // PROVE IT, BUT DON'T BUY ANYTHING. A flow that commits something real is
   // replayed up to its first commit step, whose control is checked and never
   // pressed. Saving used to replay the whole thing, purchase included.
-  const commit = await firstStop(recording.appSlug, stepsFrom(recording));
+  const commit = await firstStop(recording.appSlug, withDefaults(stepsFrom(recording), recording.vars));
   const proven = await prove(recording, {
     ...(opts.values ? { values: opts.values } : {}), ...(opts.headed ? { headed: true } : {}),
     ...(commit ? { stopBefore: recording.events[commit.index]!.seq } : { endChecks: true }),
@@ -250,12 +288,16 @@ async function firstStop(app: string, steps: Step[]): Promise<CommitStep | undef
  * A run that stopped before the flow's commit step proves it that far
  * (`provenUpTo`); a full run that passes proves the rest, and clears it.
  */
-export async function proveByRun(app: string, slug: string, result: ReplayResult, offset = 0, variant?: string): Promise<boolean> {
+export async function proveByRun(app: string, slug: string, result: ReplayResult, offset = 0, variant?: string, vars?: Record<string, string>): Promise<boolean> {
   if (!result.ok) return false;
+  // Run with other values than its defaults: it proves those, not the flow as saved.
+  if (vars && Object.keys(vars).length) return false;
   const { flows } = await collections();
   // The flow the run used: the variant's copy if it has one, else the main flow.
   const ran = await resolveFlow(app, slug, variant);
   if (!ran || (ran.proven !== false && ran.provenUpTo === undefined)) return false;
+  // Its own steps lost their place in the flow it extends: passing doesn't fix that.
+  if (ran.extends?.lost?.length) return false;
   const flow = ran;
 
   const stopped = result.stoppedBefore === undefined ? undefined : result.stoppedBefore - offset;
@@ -303,7 +345,7 @@ export async function proveFlow(app: string, slug: string, opts: { values?: Reco
   const { variant, ...run } = opts;
   const flow = await flows.findOne(flowKey(app, slug, checkVariant(variant)));
   if (!flow) throw new Error(`no flow '${slug}'${variant ? ` (variant "${variant}")` : ''} for app '${app}'`);
-  const commit = await firstStop(app, flow.steps);
+  const commit = await firstStop(app, withDefaults(flow.steps, flow.vars));
   const recording = recordingFrom(flow);
   const executed = await execute(recording, {
     ...run, useLessons: true,
@@ -312,8 +354,9 @@ export async function proveFlow(app: string, slug: string, opts: { values?: Reco
   const recorded = await recordRun({
     app, flow: slug, result: executed.result, steps: flow.steps, mode: 'replay',
     ...(flow.variant ? { variant: flow.variant } : {}), ...(flow.proven === false ? { unproven: true } : {}),
+    ...(executed.vars ? { vars: executed.vars } : {}),
   });
-  const newlyProven = await proveByRun(app, slug, executed.result, 0, flow.variant);
+  const newlyProven = await proveByRun(app, slug, executed.result, 0, flow.variant, executed.vars);
   return { ...executed, flow: (await flows.findOne({ _id: flow._id! }))!, ...(commit ? { commit } : {}), run: recorded, newlyProven };
 }
 
@@ -389,51 +432,74 @@ export function checkAdditions(flow: Pick<Flow, 'steps' | 'startUrl'>, adds: Ste
   return { steps, problems };
 }
 
+/** What one call may change in a saved flow. Every index means the step where it is now. */
+export interface FlowChange {
+  /** Waits, checks and a person's steps, each before step n. */
+  add?: StepToAdd[];
+  /** Change a step's fields, or remove it. */
+  edit?: StepEdit[];
+  /** Defaults for `{{variables}}`: the value it is proven with. null drops one no step uses. */
+  vars?: Record<string, string | null>;
+}
+
 /**
- * Add steps to a saved flow. It is unproven afterwards — a run that passes
- * proves it again — and segments cut from it keep pointing at the same steps.
+ * Change a saved flow: add waits and checks, change or remove steps, set the
+ * defaults of its `{{variables}}`. Every problem at once, nothing written
+ * unless all is valid. It is unproven afterwards — a run that passes proves it
+ * again (`understudy_save { flow, edit }` replays it at once) — and segments
+ * cut from it keep pointing at the same steps.
+ *
+ * A flow that extends another may change only its own steps; one others
+ * extend changes them too (flows/extend.ts).
  */
-export async function editFlow(app: string, slug: string, adds: StepToAdd[], variant?: string): Promise<Flow> {
+export async function editFlow(app: string, slug: string, change: FlowChange | StepToAdd[], variant?: string): Promise<Flow> {
+  await ensureSchema();
   const { flows } = await collections();
+  const { add = [], edit = [], vars: setVars } = Array.isArray(change) ? { add: change } : change;
   const flow = await flows.findOne(flowKey(app, slug, checkVariant(variant)));
   if (!flow) throw new Error(`no flow '${slug}'${variant ? ` (variant "${variant}")` : ''} for app '${app}'`);
-  if (flow.kind !== 'recording') throw new Error(`'${slug}' is a segment — add the steps to the flow it was cut from (${flow.from?.flow})`);
-  if (!adds.length) throw new Error('nothing to add');
-  const { steps: inserts, problems } = checkAdditions(flow, adds);
+  if (flow.kind !== 'recording') throw new Error(`'${slug}' is a segment — change the flow it was cut from (${flow.from?.flow})`);
+  if (!add.length && !edit.length && !setVars) throw new Error('nothing to change — pass add, edit or vars');
+  const { steps: inserts, problems } = checkAdditions(flow, add);
+  const current = withIds(flow.steps);
+  const applied = applyEdits(current, edit, inserts);
+  problems.push(...applied.problems);
+  const steps = applied.steps;
+  if (flow.extends) problems.push(...inheritedProblems(current, steps, flow.extends));
+
+  // Defaults: a flow that extends another keeps its own beside that flow's.
+  const base = flow.extends ? await resolveFlow(app, flow.extends.flow, flow.variant) : null;
+  const own: Record<string, string> = { ...(flow.extends ? flow.extends.vars : flow.vars) };
+  for (const [k, v] of Object.entries(setVars ?? {})) {
+    if (!VAR_NAME.test(k)) problems.push(`vars.${k}: a name is a letter, then letters, digits or _`);
+    else if (v === null) delete own[k];
+    else if (typeof v !== 'string') problems.push(`vars.${k} must be a string (or null to drop it)`);
+    else own[k] = v;
+  }
+  const all = { ...base?.vars, ...own };
+  const used = varsOf(steps);
+  for (const k of Object.keys(setVars ?? {})) if (setVars![k] !== null && !used.includes(k)) problems.push(`vars.${k}: no step uses {{${k}}} — set a step's name or value to include it`);
+  for (const k of used) if (all[k] === undefined) problems.push(`{{${k}}} has no default: pass vars {"${k}": "<the value it was recorded with>"}`);
   if (problems.length) throw new Error(`nothing changed — fix these and send it again:\n- ${problems.join('\n- ')}`);
 
-  // Last first, so each index still means the step it meant.
-  const sorted = [...inserts].sort((a, b) => b.before - a.before);
-  const steps = [...flow.steps];
-  for (const { before, step } of sorted) steps.splice(before, 0, step);
-  const why = flowDestructiveReason(steps);
+  const vars = used.length ? Object.fromEntries(used.map((k) => [k, all[k]!])) : undefined;
+  const ownVars = Object.fromEntries(Object.entries(own).filter(([k]) => used.includes(k)));
+  const what = [add.length && `${add.length} step(s) added`, edit.length && `${edit.length} step(s) changed`, setVars && 'defaults set'].filter(Boolean).join(', ');
+  const why = flowDestructiveReason(withDefaults(steps, vars));
   const now = new Date();
   await flows.updateOne({ _id: flow._id! }, {
     $set: {
-      steps, proven: false, unprovenBecause: `edited: ${inserts.length} step(s) added — the next passing run proves it`,
+      steps, proven: false, unprovenBecause: `edited: ${what} — the next passing run proves it`,
+      ...(vars ? { vars } : {}), ...(flow.extends && Object.keys(ownVars).length ? { 'extends.vars': ownVars } : {}),
       destructive: Boolean(why), ...(why ? { destructiveBecause: why } : {}), updatedAt: now,
     },
-    $unset: { provenUpTo: '', ...(why ? {} : { destructiveBecause: '' }) },
+    $unset: {
+      provenUpTo: '', ...(why ? {} : { destructiveBecause: '' }), ...(vars ? {} : { vars: '' }),
+      ...(flow.extends && !Object.keys(ownVars).length ? { 'extends.vars': '' } : {}),
+    },
   });
 
-  // A segment AFTER an insertion moves along; one an insertion lands INSIDE
-  // gets the step too, and must be proven again like its parent.
-  // Segments are cut from main flows only, so a variant's edit moves none.
-  const segments = flow.variant ? [] : await flows.find({ app, kind: 'segment', 'from.flow': slug, ...MAIN }).toArray();
-  for (const seg of segments) {
-    let [start, end] = seg.from!.steps;
-    const segSteps = [...seg.steps];
-    let changed = false;
-    for (const { before, step } of sorted) {
-      if (before <= start) { start++; end++; }
-      else if (before < end) { segSteps.splice(before - start, 0, step); end++; changed = true; }
-    }
-    await flows.updateOne({ _id: seg._id! }, {
-      $set: {
-        'from.steps': [start, end], steps: segSteps, updatedAt: now,
-        ...(changed ? { proven: false, unprovenBecause: `its flow '${slug}' was edited — the next passing run proves it` } : {}),
-      },
-    });
-  }
+  await moveSegments(flow, steps, applied.origin, `its flow '${slug}' was edited — the next passing run proves it`);
+  await refreshExtenders(app, slug);
   return (await flows.findOne({ _id: flow._id! }))!;
 }

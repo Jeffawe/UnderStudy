@@ -29,7 +29,9 @@
 import { randomBytes } from 'node:crypto';
 import { openLease, type BrowserLease } from '../core/browser.js';
 import { Stepper, describeLocator, type StepOutcome } from '../core/replay.js';
-import { buildRecording, rebase, redactValue, valueRefsOf, type RawEvent, type RawRecording, type RecordedAction } from '../core/recording.js';
+import { buildRecording, rebase, valueRefsOf, type RawEvent, type RawRecording } from '../core/recording.js';
+import { passwordField, readStep } from './steps.js';
+import { varsOf } from '../core/vars.js';
 import { outlineOf, diffOutline, describeControl, type Control, type OutlineDiff } from '../core/outline.js';
 import { changesSince, pageOf, rememberOutline } from '../memory/pages.js';
 import { ensureSchema } from '../store/db.js';
@@ -47,16 +49,6 @@ import type { Step } from '../store/types.js';
 export const IDLE_MS = 15 * 60_000;
 /** Open at once — each is a browser. */
 const MAX_SESSIONS = 3;
-
-/** Actions an agent may take in a session. A person's step (`human`) is a flow's, written in a script. */
-const SESSION_ACTIONS = new Set<RecordedAction>([
-  'goto', 'click', 'fill', 'press', 'select', 'check', 'uncheck', 'scroll_container',
-  'wait_url', 'wait_text', 'wait_response', 'assert',
-]);
-/** Step fields an agent may set — the stored step shape, minus what Understudy fills in. */
-const STEP_FIELDS = new Set(['action', 'role', 'name', 'exact', 'value', 'valueRef', 'css', 'testId', 'testIdAttr', 'frameHint', 'nth', 'hints']);
-/** What recall adds or renames, taken so a recalled step can be sent as it is: `n`, its number, is dropped; `placeholder` is its word for valueRef. */
-const FROM_RECALL = new Set(['n', 'placeholder']);
 
 interface Tried {
   n: number;
@@ -175,6 +167,8 @@ export async function startSession(opts: StartOptions) {
   if (opts.flow) {
     const flow = await resolveFlow(app, opts.flow, variant);
     if (!flow) throw new Error(`no flow '${opts.flow}' for app '${app}'`);
+    // Its {{variables}}: the values passed, else the flow's defaults.
+    for (const [k, v] of Object.entries(flow.vars ?? {})) values[k] ??= v;
     const saved = recordingFrom(flow);
     const rec = opts.baseUrl ? rebase(saved, opts.baseUrl) : saved;
     const upTo = opts.upTo ?? rec.events.length;
@@ -237,34 +231,6 @@ export async function startSession(opts: StartOptions) {
   }
 }
 
-/** Check a step the agent sent; return the problems, or the step. */
-function readStep(raw: Record<string, unknown>): { step?: Omit<Step, 'url' | 'resolution'>; problems: string[] } {
-  const problems: string[] = [];
-  const extra = Object.keys(raw).filter((k) => !STEP_FIELDS.has(k) && !FROM_RECALL.has(k));
-  if (extra.length) problems.push(`a step can't have ${extra.join(', ')} (it can have ${[...STEP_FIELDS].join(', ')})`);
-  const action = raw.action as RecordedAction;
-  if (!SESSION_ACTIONS.has(action)) problems.push(`action must be one of ${[...SESSION_ACTIONS].join(', ')}`);
-  for (const k of ['role', 'name', 'value', 'valueRef', 'placeholder', 'css', 'testId', 'testIdAttr', 'frameHint'] as const) {
-    if (raw[k] !== undefined && typeof raw[k] !== 'string') problems.push(`${k} must be a string`);
-  }
-  if (raw.hints !== undefined && (typeof raw.hints !== 'object' || raw.hints === null || Array.isArray(raw.hints))) problems.push('hints must be an object');
-  if (action === 'goto' && typeof raw.value !== 'string') problems.push('a goto needs value: the address');
-  if (raw.placeholder !== undefined && raw.valueRef !== undefined && raw.placeholder !== raw.valueRef) problems.push('placeholder and valueRef differ — send one');
-  // Recall shows `nth` beside the other fields; a stored step keeps it in hints. Either is taken.
-  const { n: _number, placeholder, nth: beside, ...rest } = raw;
-  const inHints = (raw.hints as Record<string, unknown> | null | undefined)?.nth;
-  const nth = beside ?? inHints;
-  if (nth !== undefined && !(Number.isInteger(nth) && (nth as number) >= -1)) problems.push('nth must be a whole number: 0 is the first match, -1 the last');
-  if (beside !== undefined && inHints !== undefined && beside !== inHints) problems.push('nth and hints.nth differ — send one');
-  if (problems.length) return { problems };
-  const read = {
-    ...rest,
-    ...(placeholder !== undefined ? { valueRef: placeholder } : {}),
-    ...(nth !== undefined ? { hints: { ...(rest.hints as object | undefined), nth } } : {}),
-  };
-  return { step: read as unknown as Omit<Step, 'url' | 'resolution'>, problems };
-}
-
 export async function step(id: string, raw: Record<string, unknown>) {
   const s = get(id);
   const { step: given, problems } = readStep(raw);
@@ -272,12 +238,10 @@ export async function step(id: string, raw: Record<string, unknown>) {
   const page = s.lease.page;
 
   // A typed password is never kept: the agent says which login value it is.
-  if (given.action === 'fill' && given.value !== undefined) {
+  const secret = passwordField(given);
+  if (secret) {
     const hint = given.name ?? given.testId ?? given.css ?? 'field';
-    const redacted = redactValue(hint, given.value, undefined, [given.name, given.css, given.testId].filter(Boolean).join(' '));
-    if (redacted.valueRef) {
-      throw new Error(`"${hint}" looks like a password field — pass valueRef "${redacted.valueRef}" instead of the value (set ${valueEnvNames(redacted.valueRef, s.app)[0]}, or pass it in values at start)`);
-    }
+    throw new Error(`"${hint}" looks like a password field — pass valueRef "${secret}" instead of the value (set ${valueEnvNames(secret, s.app)[0]}, or pass it in values at start)`);
   }
 
   // A commit runs only when allowed; saving proves a flow up to it anyway.
@@ -378,8 +342,13 @@ export async function saveSession(id: string, opts: SaveFromSession): Promise<{ 
     events.unshift({ seq: 0, ts: 0, action: 'goto', value: first.url, url: first.url, resolution: 'synthesized' });
     events.forEach((e, i) => { e.seq = i; e.ts = i; });
   }
+  // The {{variables}} its steps use keep the values they ran with here as defaults.
+  const used = varsOf(events).filter((v) => s.values[v] !== undefined);
   const recording = buildRecording(
-    { source: 'live', origin: `session:${s.id}`, appSlug: s.app, startUrl: s.startUrl || first.url, ...(s.entry ? { entry: s.entry } : {}) },
+    {
+      source: 'live', origin: `session:${s.id}`, appSlug: s.app, startUrl: s.startUrl || first.url, ...(s.entry ? { entry: s.entry } : {}),
+      ...(used.length ? { vars: Object.fromEntries(used.map((v) => [v, s.values[v]!])) } : {}),
+    },
     events,
   );
   await saveRecording(recording);

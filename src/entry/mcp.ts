@@ -32,7 +32,8 @@ import { acceptPaths } from '../flows/runs.js';
 import { collections } from '../store/db.js';
 import { startExtensionRecorder, extensionDir, type ExtensionRecorder } from '../adapters/recorder/extension.js';
 import { saveRecording, loadRecording, recordingPath } from '../core/recording-store.js';
-import { editFlow, proveAndSave, proveFlow, type SaveOutcome } from '../flows/save.js';
+import { editFlow, proveAndSave, proveFlow, slugify, type SaveOutcome } from '../flows/save.js';
+import { extendRecording } from '../flows/extend.js';
 import type { RawRecording } from '../core/recording.js';
 import { dropVariant, promoteVariant } from '../flows/variants.js';
 import { startSession, step as sessionStep, look as sessionLook, saveSession, closeSession, closeAllSessions } from '../flows/session.js';
@@ -199,6 +200,8 @@ function report(state: Extract<PlanState, { status: 'planned' }>, out: Awaited<R
     ...(executed.lessons?.fired ? { lessons: executed.lessons } : {}),
     ...(nowProven.length ? { nowProven } : {}),
     ...(executed.missingValues.length ? { missingValues: executed.missingValues } : {}),
+    ...(executed.vars ? { usedValues: executed.vars } : {}),
+    ...(executed.unusedValues ? { ignoredValues: `no step uses ${executed.unusedValues.join(', ')} — misspelt? Recall lists the flow's vars` } : {}),
     ...(executed.staleSession ? { staleSession: executed.staleSession } : {}),
   };
 }
@@ -209,7 +212,7 @@ const variant = z.string().optional();
 const baseUrl = z.string().optional();
 
 const values = z.record(z.string(), z.string()).optional()
-  .describe('Login values you fetched yourself, e.g. {"SECRET.password":"…"}; otherwise read from the user\'s settings. Never stored. Never ask the user to paste one into chat.');
+  .describe('{{var}} values, and login values you fetched ({"SECRET.password":"…"}; else from the user\'s settings). Never stored; never ask for one in chat.');
 
 server.registerTool('understudy_recall', {
   description: 'Call first: what memory knows about a goal — closest flows, notes, a verdict. Free; nothing runs. A known flow comes with its steps and needed login values: run it with understudy_run or drive it yourself, and tell the user which. Unknown: the user records it (understudy_record), or you drive it and save the script (understudy_save).',
@@ -284,7 +287,7 @@ server.registerTool('understudy_remember', {
 }))));
 
 server.registerTool('understudy_findings', {
-  description: 'Open findings for an app, most severe first, then most frequent. Pass triage to route them: issue, lesson, noise — or, for a changed path (flow_drift), expected: the app changed on purpose and the new path becomes the normal one. Ask the user before expected.',
+  description: 'Open findings, most severe first. triage routes them: issue, lesson, noise, or for a changed path (flow_drift) expected: the app changed on purpose, the new path is normal. Ask the user before expected.',
   inputSchema: {
     app: z.string(),
     triage: z.array(z.object({ fingerprint: z.string(), verdict: z.enum(['issue', 'lesson', 'noise', 'expected']) })).optional(),
@@ -335,8 +338,7 @@ server.registerTool('understudy_record', {
 server.registerTool('understudy_save', {
   description: [
     'Keep a flow, proven by replaying it: the user\'s latest recording, a recording hash, or a Playwright script of a flow you drove.',
-    'A script is read, not run: literal page calls only, no loops or runtime values.',
-    'Understood: goto, click, fill, type, press, check, uncheck, selectOption, setInputFiles, scrollIntoViewIfNeeded; getBy*, locator(css), frameLocator, filter({hasText}), first/last/nth; inline expect() of URL, title, visible, hidden, text, value, checked; waitForURL, waitForSelector, waitForResponse, locator.waitFor().',
+    'A script is read, not run: literal page actions, locators, expect() and waits; no loops or runtime values.',
     'Unkept checks come back in droppedAssertions; a call or wait it can\'t replay refuses the save.',
     'Where only a person can act: human(\'what they do\', { untilText | untilUrl | untilResponse }).',
   ].join(' '),
@@ -345,6 +347,10 @@ server.registerTool('understudy_save', {
     flow: z.string().optional().describe('A saved flow to prove where it stands (e.g. one kept with verify false), instead of saving a new one.'),
     add: z.array(z.object({ before: z.number().int(), step: z.record(z.string(), z.unknown()) })).optional()
       .describe('With flow: steps to add, each before step n: human {value, hints:{untilText|untilUrl|untilResponse}}, wait_response {value:"/api/x", hints:{method,status,field,equals|above}}, assert {role,name,hints:{assert:"checked"}}, wait_url, wait_text.'),
+    edit: z.array(z.object({ at: z.union([z.number().int(), z.string()]), set: z.record(z.string(), z.unknown()).optional(), remove: z.boolean().optional() })).optional()
+      .describe('With flow: at (index or id) set fields (null clears; name/value may hold {{var}}), or remove.'),
+    vars: z.record(z.string(), z.string().nullable()).optional().describe('With flow: {{var}} defaults.'),
+    extends: z.string().optional().describe('A flow this is, plus steps.'),
     hash: z.string().optional(),
     script: z.string().optional().describe('Path to a Playwright script of a flow you drove; read passwords from process.env.'),
     code: z.string().optional().describe('Or the code itself: e.g. the lines Playwright MCP printed for the steps that worked, as they came.'),
@@ -370,9 +376,10 @@ server.registerTool('understudy_save', {
         ...(p.staleSegments.length ? { note: `segments cut from the old main flow still hold its old steps: ${p.staleSegments.join(', ')} — distill '${p.flow}' again (ask the user first)` } : {}),
       };
     }
-    const edited = a.add?.length ? await editFlow(a.app, a.flow, a.add, a.variant) : undefined;
+    const changes = a.add?.length || a.edit?.length || a.vars;
+    const edited = changes ? await editFlow(a.app, a.flow, defined({ add: a.add, edit: a.edit?.map((e) => defined(e)), vars: a.vars }), a.variant) : undefined;
     if (edited && a.verify === false) return { flow: edited.slug, steps: edited.steps.length, unproven: edited.unprovenBecause };
-    return { ...(edited ? { added: a.add!.length } : {}), ...(await proveSaved(a.app, a.flow, a)) };
+    return { ...(edited ? { edited: edited.unprovenBecause?.replace(/^edited: | — .*$/g, '') } : {}), ...(await proveSaved(a.app, a.flow, a)) };
   }
   if (!a.name) throw new Error('name is required — what the flow does, as someone would ask for it (or pass flow to prove a saved one)');
   const name = a.name;
@@ -401,17 +408,20 @@ server.registerTool('understudy_save', {
     rec = await loadRecording(hash);
   }
   const hash = rec.hash;
+  // Another flow plus its own steps: lined up against that flow first.
+  const ext = a.extends ? await extendRecording(rec, a.extends, defined({ slug: a.slug ?? slugify(name), variant: a.variant })) : undefined;
+  if (ext) rec = ext.recording;
   let out;
   try {
     out = await proveAndSave(rec, {
-      title: name, madeBy,
+      title: name, madeBy, ...(ext ? { extends: ext.extends } : {}),
       ...(a.verify === false ? { verify: false, unproven: a.note ? `saved by an agent without a replay: ${a.note}` : 'saved by an agent without a replay' } : {}),
       ...(a.values ? { values: a.values } : {}), ...(a.intent ? { intent: a.intent } : {}), ...(a.slug ? { slug: a.slug } : {}),
       ...(a.variant ? { variant: a.variant } : {}),
     });
   } catch (e) {
     // The recording is kept; saving it again by hash needs nothing re-recorded.
-    if (e instanceof MissingValuesError) return { saved: false, ...missingValues(e, { tool: 'understudy_save', hash, name }) };
+    if (e instanceof MissingValuesError) return { saved: false, ...missingValues(e, { tool: 'understudy_save', hash, name, ...(a.extends ? { extends: a.extends } : {}) }) };
     throw e;
   }
   return savedReport(a.app, rec, out, { madeBy, dropped, ...(a.script || a.code ? {} : { droppedUploads: finished.get(a.app)?.droppedUploads ?? 0 }) });
@@ -437,6 +447,7 @@ function savedReport(app: string, rec: RawRecording, out: SaveOutcome, extra: { 
   if (!out.saved) return { saved: false, ...base, why: 'it did not replay cleanly, so it was not kept. Fix the step, or pass verify: false to keep it unproven.' };
   return {
     saved: true, flow: out.flow.slug, steps: out.flow.steps.length, madeBy, ...base,
+    ...(out.flow.extends ? { extends: out.flow.extends.flow } : {}), ...(out.flow.vars ? { vars: out.flow.vars } : {}),
     ...(out.flow.proven === false ? {
       unproven: out.flow.unprovenBecause,
       proveIt: `when it should pass: understudy_run with subGoals ["${out.flow.slug}"] — a passing run proves it`,
@@ -496,8 +507,8 @@ server.registerTool('understudy_session', {
   description: [
     'Explore an app in a browser Understudy drives, and keep what worked as a flow.',
     'do: start {app, url} or {app, flow, upTo} (runs a saved flow first; to repair one, it stops where it fails), step {step}, look {within?}, save {name, keep?}, close.',
-    'A step is as in recall, e.g. {"action":"click","role":"button","name":"Next"}; a password is valueRef "SECRET.password".',
-    'step returns what changed; look, the page\'s controls (no field values). save proves the kept steps in a fresh browser, up to a commit. A commit step needs allowPurchases.',
+    'A step is as in recall; a password is valueRef "SECRET.password".',
+    'step returns what changed; look, the page\'s controls. save proves the kept steps in a fresh browser, up to a commit; running a commit needs allowPurchases.',
   ].join(' '),
   inputSchema: {
     do: z.enum(['start', 'step', 'look', 'save', 'close']),
@@ -546,7 +557,7 @@ server.registerTool('understudy_app', {
 }));
 
 server.registerTool('understudy_calibrate', {
-  description: 'Fit when recall calls a goal "known", for this app and embedding model — needed after switching models, or when recall calls the wrong things known (its `cutoffs.source` says "uncalibrated"). Give 2–3 rewordings per flow (not its own title) and 5+ goals that sound like the app but that it has no flow for; they are kept, so later calls and `understudy reembed` re-fit from them. Tell the user the before/after and any mistakes.',
+  description: 'Fit when recall calls a goal "known", per app and embedding model: after switching models, or when cutoffs.source is "uncalibrated". Give 2–3 rewordings per flow (not its title) and 5+ goals the app has no flow for; kept for re-fits. Tell the user the before/after.',
   inputSchema: {
     app: z.string(),
     known: z.array(z.object({ flow: z.string().describe('the flow\'s slug'), goals: z.array(z.string()) })).optional(),

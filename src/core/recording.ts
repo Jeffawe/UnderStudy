@@ -84,6 +84,12 @@ export interface RawEvent {
   /** Milliseconds since recording start. Excluded from the hash. */
   ts: number;
   action: RecordedAction;
+  /**
+   * The step's id within its flow, e.g. `k3f9`: stays with the step when steps
+   * around it are added or removed, so an edit, or a flow that `extends` this
+   * one, can name it. Not part of the hash. See core/step-ids.ts.
+   */
+  id?: string;
 
   role?: string;
   name?: string;
@@ -190,6 +196,8 @@ export interface RawRecording {
   hash: string;
   /** Absent for a recording that starts from a blank browser at `startUrl`. */
   entry?: RecordingEntry;
+  /** Defaults for the `{{variables}}` its steps use (core/vars.ts). A run's values override them. */
+  vars?: Record<string, string>;
   events: RawEvent[];
 }
 

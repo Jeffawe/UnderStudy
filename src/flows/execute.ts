@@ -12,6 +12,7 @@
 
 import { loadSession, forgetSession, loadSessionById, forgetSessionById, type StorageState } from '../core/auth-cache.js';
 import { valueRefsOf, type RawRecording } from '../core/recording.js';
+import { overridesOf, varsInText, varsOf } from '../core/vars.js';
 import { replay, type ReplayOptions, type ReplayResult } from '../core/replay.js';
 import { foldLessons, lessonsFor } from '../memory/notes.js';
 import { valuesFromEnv, valueEnvNames, reloadEnvFiles, writableEnvFile } from '../store/settings.js';
@@ -91,6 +92,10 @@ export interface Executed {
   result: ReplayResult;
   /** Value references the recording needs that weren't supplied. */
   missingValues: string[];
+  /** Values used for its `{{variables}}` that differ from the defaults (core/vars.ts). */
+  vars?: Record<string, string>;
+  /** Values passed that no step uses, so nothing used them — usually a misspelt variable. */
+  unusedValues?: string[];
   lessons?: { fired: number; helped: number };
   /** Set when a restored session didn't land where it was saved, and was discarded. */
   staleSession?: { expected: string; observed: string };
@@ -129,7 +134,9 @@ export async function execute(recording: RawRecording, opts: ExecuteOptions = {}
   // (env files re-read, so one just added is seen).
   reloadEnvFiles();
   const refs = new Set(valueRefsOf(recording.events));
-  const values = { ...valuesFromEnv(refs, recording.appSlug), ...(opts.values ?? {}) };
+  // {{variables}}: the flow's defaults, unless this run passes its own.
+  const used = varsOf(recording.events);
+  const values = { ...(recording.vars ?? {}), ...valuesFromEnv(refs, recording.appSlug), ...(opts.values ?? {}) };
   const missingValues = [...refs].filter((r) => !(r in values));
   // Checked BEFORE a browser opens: a run that reached the password step
   // without a password would spend a real login attempt — and some apps lock
@@ -147,7 +154,11 @@ export async function execute(recording: RawRecording, opts: ExecuteOptions = {}
   const headed = Boolean(opts.headed) || forPerson;
   const onStuck = opts.onStuck;
   const timeoutMs = opts.timeoutMs ?? (await timeoutFor(app));
-  const result = await replay(recording, {
+  // Other values than the defaults lead to other pages than the ones the flow
+  // was proven on: from the first step they change, there's no page to expect.
+  const vars = overridesOf(used, recording.vars, values);
+  const replayed = Object.keys(vars).length ? unexpectFrom(recording, Object.keys(vars)) : recording;
+  const result = await replay(replayed, {
     values,
     ...(timeoutMs !== undefined ? { timeoutMs } : {}),
     ...(storageState ? { storageState } : {}),
@@ -166,7 +177,12 @@ export async function execute(recording: RawRecording, opts: ExecuteOptions = {}
     ...(opts.stopBefore !== undefined ? { stopBefore: opts.stopBefore } : {}),
   });
 
-  const out: Executed = { result, missingValues, ...(sessionRestoredFrom ? { sessionRestoredFrom } : {}) };
+  // A name with no dot is a variable's; one no step uses is most likely misspelt, and was ignored.
+  const unusedValues = Object.keys(opts.values ?? {}).filter((k) => !k.includes('.') && !used.includes(k) && !refs.has(k));
+  const out: Executed = {
+    result, missingValues, ...(sessionRestoredFrom ? { sessionRestoredFrom } : {}),
+    ...(Object.keys(vars).length ? { vars } : {}), ...(unusedValues.length ? { unusedValues } : {}),
+  };
 
   // Step 0 of a late-armed recording carries the fingerprint of where it was
   // armed; landing elsewhere means the session expired.
@@ -178,6 +194,20 @@ export async function execute(recording: RawRecording, opts: ExecuteOptions = {}
   }
   if (opts.useLessons) out.lessons = await foldLessons(app, result.steps, recording.events);
   return out;
+}
+
+/** The recording with no expected page on any step from the first that uses one of `changed`. */
+export function unexpectFrom(recording: RawRecording, changed: string[]): RawRecording {
+  const first = recording.events.findIndex((e) => [e.value, e.name].some((t) => varsInText(t).some((v) => changed.includes(v))));
+  if (first < 0) return recording;
+  return {
+    ...recording,
+    events: recording.events.map((e, i) => {
+      if (i < first || e.expectedSig === undefined) return e;
+      const { expectedSig: _no, ...rest } = e;
+      return rest;
+    }),
+  };
 }
 
 export interface Proven extends Executed {

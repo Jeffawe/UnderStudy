@@ -16,6 +16,7 @@
  *   state      { use: "buy-a-bundle" } — run that flow first — or { holds: true }
  */
 
+import { withDefaults } from '../core/vars.js';
 import { ObjectId } from 'mongodb';
 import { collections } from '../store/db.js';
 import type { Flow, Run, Step } from '../store/types.js';
@@ -246,7 +247,7 @@ async function advance(run: Run): Promise<PlanState> {
     if (risky) return block(run, `${risky.slug} is destructive (${risky.destructiveBecause}) — stop before the commit to run everything up to it, or allow purchases to run it`);
     const controls = await destructiveControls(run.app);
     for (const f of chain) {
-      const hit = f.steps.find((s) => s.name && ['click', 'press', 'dispatch_click'].includes(s.action) && controls.has(s.name.toLowerCase()));
+      const hit = withDefaults(f.steps, f.vars).find((s) => s.name && ['click', 'press', 'dispatch_click'].includes(s.action) && controls.has(s.name.toLowerCase()));
       if (hit) return block(run, `${f.slug} clicks "${hit.name}", which a fact says commits something real: ${controls.get(hit.name!.toLowerCase())} — stop before the commit, or allow purchases`);
     }
   }
@@ -309,6 +310,8 @@ export async function recordingForPlan(runId: string): Promise<{ run: Run; recor
     ...(first.requiresSession
       ? { entry: { requiresSession: true, ...(first.startState ? { startState: first.startState } : {}), ...(first.session ? { session: first.session } : {}) } }
       : {}),
+    // Each flow's {{variable}} defaults; where two flows share a name, the first one's.
+    ...(chain.some((f) => f.vars) ? { vars: Object.assign({}, ...[...chain].reverse().map((f) => f.vars ?? {})) as Record<string, string> } : {}),
     events: steps.map((s, seq) => ({ ...s, seq, ts: seq })),
   };
   const recording = run.planning?.baseUrl ? rebase(built, run.planning.baseUrl) : built;
@@ -324,7 +327,7 @@ export async function runPlan(runId: string, opts: Pick<ExecuteOptions, 'values'
   // Up to the commit: the first step that commits something, counting facts.
   // Not a human step — unlike proving a save, a run has someone to ask.
   const commit = run.planning?.stopBeforeCommit && !run.planning.allowPurchases
-    ? commitSteps(steps, await destructiveControls(run.app))[0]
+    ? commitSteps(withDefaults(steps, { ...recording.vars, ...opts.values }), await destructiveControls(run.app))[0]
     : undefined;
   const executed = await execute(recording, {
     ...opts, useLessons: true, ...(commit ? { stopBefore: recording.events[commit.index]!.seq } : {}),
@@ -332,11 +335,12 @@ export async function runPlan(runId: string, opts: Pick<ExecuteOptions, 'values'
   const recorded = await recordRun({
     app: run.app, flow: run.plan.join('+'), plan: run.plan, goal: run.goal, mode: 'run', ...(run.variant ? { variant: run.variant } : {}),
     result: executed.result, steps, runId: run._id!, starts, ...(unproven ? { unproven: true } : {}),
+    ...(executed.vars ? { vars: executed.vars } : {}),
   });
   // Each unproven flow in a plan that passed is proven now.
   const nowProven: string[] = [];
   for (const [i, slug] of run.plan.entries()) {
-    if (await proveByRun(run.app, slug, executed.result, starts[i], run.variant)) nowProven.push(slug);
+    if (await proveByRun(run.app, slug, executed.result, starts[i], run.variant, executed.vars)) nowProven.push(slug);
   }
   return { executed, recorded, plan: run.plan, nowProven, ...(commit ? { commit } : {}) };
 }

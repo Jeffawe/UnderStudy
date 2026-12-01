@@ -45,7 +45,7 @@ export interface FlowMatch {
   /** When a run last got through this flow (up to its commit counts). */
   lastPassed?: string;
   /** When a run last failed inside this flow, and at which of its steps. */
-  lastFailed?: { at: string; step: number; error?: string };
+  lastFailed?: { at: string; step: number; error?: string; with?: Record<string, string> };
   /** Its newest pass took a changed path that nobody has accepted yet. */
   pathNotAccepted?: true;
   /** Branches with their own copy of this flow — other than the one asked for. Pass one as `variant` to use it. */
@@ -55,6 +55,10 @@ export interface FlowMatch {
 /** One step of the flow to run, in a form an agent can drive from directly. */
 export interface BriefStep {
   n: number;
+  /** Its id: stays with it when steps around it change. An edit or an extending flow names it. */
+  id?: string;
+  /** It is the step of this flow it extends: change it there. */
+  from?: string;
   action: string;
   role?: string;
   name?: string;
@@ -98,7 +102,7 @@ export function briefStep(s: Step, n: number): BriefStep {
   if (forced(s)) hints.force = true;
   const placeholder = valueRefsOf([s])[0];
   return {
-    n, action: s.action,
+    n, ...(s.id ? { id: s.id } : {}), action: s.action,
     ...(s.role ? { role: s.role } : {}), ...(s.name ? { name: s.name } : {}),
     ...(s.exact ? { exact: true } : {}),
     ...(s.testId ? { testId: s.testId, ...(s.testIdAttr ? { testIdAttr: s.testIdAttr } : {}) } : {}),
@@ -172,6 +176,10 @@ export interface Recall {
   steps?: BriefStep[];
   /** When known: the login values those steps need. */
   needs?: Need[];
+  /** When known: the `{{variables}}` its steps use, and their defaults. Pass others in a run's values. */
+  vars?: Record<string, string>;
+  /** When known and it extends another flow: which. Its steps marked `from` are that flow's. */
+  extends?: string;
   /** Why the verdict, in one line a person can read. */
   why: string;
   flows: FlowMatch[];
@@ -302,7 +310,8 @@ export function withWarnings(why: string, best: FlowMatch | undefined, now = Dat
   const failed = best.lastFailed;
   if (failed && (!best.lastPassed || failed.at > best.lastPassed)) {
     const passed = best.lastPassed ? `; it last passed ${ago(best.lastPassed, now)}` : '';
-    return `${why} — but its last run failed ${ago(failed.at, now)}, at its step ${failed.step}${failed.error ? ` (${failed.error})` : ''}${passed}. The app may have changed: check that step before trusting it`;
+    const using = failed.with ? ` with ${Object.entries(failed.with).map(([k, v]) => `${k}=${JSON.stringify(v)}`).join(', ')}` : '';
+    return `${why} — but its last run${using} failed ${ago(failed.at, now)}, at its step ${failed.step}${failed.error ? ` (${failed.error})` : ''}${passed}. The app may have changed: check that step before trusting it`;
   }
   if (best.pathNotAccepted) return `${why} — but its last pass took a changed path nobody has accepted yet (see understudy_findings, flow_drift)`;
   return why;
@@ -326,7 +335,7 @@ export async function withHistory(app: string, matches: FlowMatch[], variant?: s
   const recent = await runs
     .find(
       { app, plan: { $in: slugs }, mode: { $in: ['replay', 'run'] }, status: { $in: ['passed', 'failed'] }, ...(variant ? { $or: [runsOf(), runsOf(variant)] } : runsOf()) },
-      { projection: { plan: 1, starts: 1, status: 1, steps: 1, stoppedBefore: 1, accepted: 1, startedAt: 1, variant: 1 } },
+      { projection: { plan: 1, starts: 1, status: 1, steps: 1, stoppedBefore: 1, accepted: 1, startedAt: 1, variant: 1, vars: 1 } },
     )
     .sort({ startedAt: -1 })
     .limit(HISTORY_RUNS)
@@ -345,7 +354,7 @@ export async function withHistory(app: string, matches: FlowMatch[], variant?: s
       if (run.stoppedBefore !== undefined && run.stoppedBefore < start) continue; // stopped before it began
       if (failedStep && failedStep.seq < start) continue; // never got to it
       if (failedStep && failedStep.seq < end) {
-        h.lastFailed ??= { at, step: failedStep.seq - start, ...(failedStep.error ? { error: failedStep.error.split('\n')[0]!.slice(0, 160) } : {}) };
+        h.lastFailed ??= { at, step: failedStep.seq - start, ...(failedStep.error ? { error: failedStep.error.split('\n')[0]!.slice(0, 160) } : {}), ...(run.vars ? { with: run.vars } : {}) };
       } else if (!h.lastPassed) {
         h.lastPassed = at;
         if (run.accepted === false) h.pathNotAccepted = true;
@@ -376,14 +385,19 @@ async function withVariantNames(app: string, r: Recall, asked?: string): Promise
 }
 
 /** The best flow's steps and the login values they need, for an agent driving it itself. */
-async function plan(app: string, slug: string, variant?: string): Promise<Pick<Recall, 'steps' | 'needs'>> {
+async function plan(app: string, slug: string, variant?: string): Promise<Pick<Recall, 'steps' | 'needs' | 'vars' | 'extends'>> {
   const flow = await resolveFlow(app, slug, variant);
   if (!flow) return {};
-  const steps = flow.steps.map(briefStep);
+  const inherited = new Set(flow.extends?.inherited);
+  const steps = flow.steps.map((s, n) => ({ ...briefStep(s, n), ...(s.id && inherited.has(s.id) ? { from: flow.extends!.flow } : {}) }));
   const refs = valueRefsOf(flow.steps);
   const found = valuesFromEnv(refs, app);
   const needs = refs.map((placeholder) => ({ placeholder, readFrom: valueEnvNames(placeholder, app), set: placeholder in found }));
-  return { steps, ...(needs.length ? { needs } : {}) };
+  return {
+    steps, ...(needs.length ? { needs } : {}),
+    ...(flow.vars && Object.keys(flow.vars).length ? { vars: flow.vars } : {}),
+    ...(flow.extends ? { extends: flow.extends.flow } : {}),
+  };
 }
 
 /**

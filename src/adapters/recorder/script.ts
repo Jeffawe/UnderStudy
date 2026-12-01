@@ -27,6 +27,7 @@ import { readFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join } from 'node:path';
 import ts from 'typescript';
+import { VAR_NAME, varsOf } from '../../core/vars.js';
 import {
   buildRecording,
   redactValue,
@@ -194,6 +195,35 @@ export interface ParsedScript {
 const text = (node: ts.Node): string | undefined =>
   ts.isStringLiteralLike(node) ? node.text : undefined;
 
+/**
+ * `` `${bundle} bundle` `` → `{{bundle}} bundle`: a flow variable (core/vars.ts),
+ * when every `${…}` is a plain name. Its default comes from the script's own
+ * `const bundle = 'Family'` (see literalConsts). Anything cleverer is not read.
+ */
+function templateText(node: ts.Node): string | undefined {
+  if (!ts.isTemplateExpression(node)) return undefined;
+  let out = node.head.text;
+  for (const span of node.templateSpans) {
+    if (!ts.isIdentifier(span.expression) || !VAR_NAME.test(span.expression.text)) return undefined;
+    out += `{{${span.expression.text}}}${span.literal.text}`;
+  }
+  return out;
+}
+
+/** `const bundle = 'Family'` anywhere in the script: names with a literal value, the defaults of its variables. */
+function literalConsts(file: ts.SourceFile): Map<string, string> {
+  const out = new Map<string, string>();
+  const visit = (node: ts.Node) => {
+    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer && ts.isStringLiteralLike(node.initializer)
+      && ts.isVariableDeclarationList(node.parent) && (node.parent.flags & ts.NodeFlags.Const)) {
+      out.set(node.name.text, node.initializer.text);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(file);
+  return out;
+}
+
 /** Join a possibly-relative spec URL onto the app's base URL. */
 function absolute(url: string, base: string): string {
   try {
@@ -261,6 +291,8 @@ export interface TextMatch {
 function textMatch(node: ts.Node | undefined): TextMatch | undefined {
   if (!node) return undefined;
   if (ts.isStringLiteralLike(node)) return { source: node.text, regex: false, flags: '' };
+  const templated = templateText(node);
+  if (templated !== undefined) return { source: templated, regex: false, flags: '' };
   if (ts.isRegularExpressionLiteral(node)) {
     // getText() is the literal as written, e.g. `/^No$/i`.
     const raw = node.getText();
@@ -389,10 +421,12 @@ function locatorBit(method: string, args: readonly ts.Expression[]): LocatorBit 
  * `fill(MEMBER.email)`                → valueRef 'MEMBER.email'  ← already the IR shape
  * `fill(process.env.SHOP_PASSWORD!)`  → valueRef 'ENV.SHOP_PASSWORD'
  */
-function readArgument(arg: ts.Expression | undefined): { value?: string; valueRef?: string } {
+function readArgument(arg: ts.Expression | undefined, consts: ReadonlyMap<string, string> = new Map()): { value?: string; valueRef?: string } {
   if (!arg) return {};
-  const literal = text(arg);
+  const literal = text(arg) ?? templateText(arg);
   if (literal !== undefined) return { value: literal };
+  // `fill(member)` with `const member = 'Ada'` in the script: a variable, defaulting to that.
+  if (ts.isIdentifier(arg) && consts.has(arg.text) && VAR_NAME.test(arg.text)) return { value: `{{${arg.text}}}` };
 
   // A script reading its own environment — what an agent's script usually
   // does for a password. Every spelling of it becomes ENV.<NAME>, whose value
@@ -457,7 +491,7 @@ function selectedOption(arg: ts.Expression | undefined): string | undefined {
   const prop = arg.properties[0]!;
   if (!ts.isPropertyAssignment(prop) || !ts.isIdentifier(prop.name)) return undefined;
   if (prop.name.text !== 'label' && prop.name.text !== 'value') return undefined;
-  return text(prop.initializer);
+  return text(prop.initializer) ?? templateText(prop.initializer);
 }
 
 /** `process.env.X`, `process.env.X!`, `process.env['X']`, `process.env.X ?? ''` → 'X'. */
@@ -660,6 +694,7 @@ export function parseScriptSource(
   const events: RawEvent[] = [];
   const warnings: string[] = [];
   const dropped: string[] = [];
+  const consts = literalConsts(sourceFile);
 
   // A static read cannot know which page it is on, so the last goto (or literal
   // URL wait) stands in. Anything before the first goto is attributed to the
@@ -732,7 +767,7 @@ export function parseScriptSource(
           valued = redactValue(hint, match.source, undefined, [t.merged.name?.source, t.merged.css, t.merged.testId].filter(Boolean).join(' '));
         }
       } else if (arg && !ts.isArrayLiteralExpression(arg)) {
-        valued = readArgument(arg);
+        valued = readArgument(arg, consts);
       } else {
         return drop(`${kind} check with no single expected value, not kept`, node);
       }
@@ -993,7 +1028,7 @@ export function parseScriptSource(
               if (option !== undefined) raw = { value: option };
               else if (first && (ts.isObjectLiteralExpression(first) || ts.isArrayLiteralExpression(first))) {
                 warnings.push(`${method}() with ${ts.isArrayLiteralExpression(first) ? 'several values' : 'an options object'} cannot be represented: ${snippet(node)}`);
-              } else raw = readArgument(first);
+              } else raw = readArgument(first, consts);
             }
             const fieldHint = merged.name?.source || merged.testId || merged.css || 'field';
             const secretSignal = [merged.name?.source, merged.css, merged.testId].filter(Boolean).join(' ');
@@ -1034,10 +1069,16 @@ export function parseScriptSource(
 
   visit(sourceFile);
   for (const [name, call] of deferred) refuse(`waitForResponse() kept in "${name}" but never awaited`, call);
+  // A variable is filled in a step's own name or value only — not in a locator it's scoped by.
+  for (const e of events) {
+    if (e.hints && JSON.stringify(e.hints).includes('{{')) warnings.push(`a \${…} in a filter or an outer locator can't be a variable — only in the element's own name, or a value: ${e.action} ${e.name ?? ''}`.trim());
+  }
+  // Defaults for its variables: the script's own literal consts. One with none is asked for when saved.
+  const used = varsOf(events).filter((v) => consts.has(v));
 
   return {
     recording: buildRecording(
-      { source: 'script', origin: filePath, appSlug, startUrl },
+      { source: 'script', origin: filePath, appSlug, startUrl, ...(used.length ? { vars: Object.fromEntries(used.map((v) => [v, consts.get(v)!])) } : {}) },
       events.map((e, i) => ({ ...e, seq: i })),
     ),
     warnings,

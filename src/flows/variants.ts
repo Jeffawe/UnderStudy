@@ -91,6 +91,8 @@ export async function promoteVariant(app: string, slug: string, variant: string)
     { upsert: true },
   );
   await flows.deleteOne({ _id: _id! });
+  // Imported here: extend.ts resolves flows through this module.
+  await (await import('./extend.js')).refreshExtenders(app, slug);
   const segments = main ? await flows.find({ app, kind: 'segment', 'from.flow': slug, ...MAIN }, { projection: { slug: 1 } }).toArray() : [];
   return { flow: slug, variant, replaced: Boolean(main), staleSegments: segments.map((s) => s.slug) };
 }
@@ -145,5 +147,7 @@ export async function dropVariant(app: string, slug: string, variant: string): P
   const { flows } = await collections();
   const { deletedCount } = await flows.deleteOne({ app, slug, variant });
   if (!deletedCount) throw new Error(`no variant "${variant}" of '${slug}' for app '${app}'`);
+  // That variant's flows that extend this one now extend the main flow.
+  await (await import('./extend.js')).refreshExtenders(app, slug);
   return { flow: slug, variant, dropped: true };
 }
