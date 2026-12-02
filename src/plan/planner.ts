@@ -25,8 +25,9 @@ import { vocabulary } from '../memory/vocabulary.js';
 import { destructiveControls } from '../memory/notes.js';
 import { commitSteps } from '../flows/destructive.js';
 import { resolveSeam, acceptSeamAnswer } from './seams.js';
+import { loadGraph, type Graph } from './graph.js';
 import { rebase, type RawRecording } from '../core/recording.js';
-import { checkVariant, pickVariant, resolveFlow } from '../flows/variants.js';
+import { checkVariant, resolveFlow } from '../flows/variants.js';
 import { execute, type ExecuteOptions } from '../flows/execute.js';
 import { recordRun } from '../flows/runs.js';
 import { proveByRun } from '../flows/save.js';
@@ -72,22 +73,6 @@ const STATE_HOW = [
   'Answer { "use": "<slug>" } to run a flow from establishedBy first, or { "holds": true } if it is already true for the account this run uses.',
   'Ask the user if you don\'t know: "holds" on a guess sends the run to a page it doesn\'t expect. Answers last for this run only — the account can change.',
 ].join(' ');
-
-/**
- * The first state a flow in the chain needs that nothing before it makes
- * true, and that hasn't been declared already true.
- */
-function unmet(chain: Flow[], states: NonNullable<Run['planning']>['states'] = {}): { state: string; at: number; neededBy: string } | undefined {
-  const made = new Set<string>();
-  for (const [at, flow] of chain.entries()) {
-    for (const state of flow.requires ?? []) {
-      const said = states[state];
-      if (!made.has(state) && !(said && 'holds' in said)) return { state, at, neededBy: flow.slug };
-    }
-    for (const state of flow.establishes ?? []) made.add(state);
-  }
-  return undefined;
-}
 
 const SEAM_HOW = [
   'How do you get from where the first flow ends to where the next begins?',
@@ -181,6 +166,10 @@ async function block(run: Run, why: string, detail?: unknown): Promise<PlanState
 async function advance(run: Run): Promise<PlanState> {
   const planning = (run.planning ??= {});
   const { flows } = await collections();
+  // How memory connects (states, the page map), loaded the first time it's
+  // needed — once per pass, so it is never older than this answer.
+  let built: Promise<Graph> | undefined;
+  const graph = () => (built ??= loadGraph(run.app, run.variant));
 
   // 0. Nothing to plan with. Asking how to split a goal across flows that
   // don't exist wastes a round trip and suggests memory knows something.
@@ -219,8 +208,9 @@ async function advance(run: Run): Promise<PlanState> {
   // that makes it true run before it — the one the agent chose — or the
   // agent's word that it already holds. Never guessed: the wrong choice either
   // buys something nobody asked for, or lands on a page the flow doesn't expect.
+  const holds = () => Object.entries(planning.states ?? {}).filter(([, h]) => 'holds' in h).map(([s]) => s);
   for (let added = 0; ; added++) {
-    const need = unmet(chain, planning.states);
+    const [need] = (await graph()).needsFor(planning.bound, holds());
     if (!need) break;
     if (added >= 8) return block(run, `satisfying app states keeps adding flows — check the requires/establishes names around "${need.state}" for a loop`);
     const chosen = planning.states?.[need.state];
@@ -230,14 +220,7 @@ async function advance(run: Run): Promise<PlanState> {
       if (!chain) return block(run, `"${chosen.use}" no longer exists — plan again`);
       continue;
     }
-    const makers = pickVariant(await flows
-      .find({ app: run.app, establishes: need.state }, { projection: { slug: 1, variant: 1, title: 1, destructive: 1, proven: 1 } })
-      .toArray(), run.variant);
-    return ask(run, {
-      kind: 'state', state: need.state, neededBy: need.neededBy,
-      establishedBy: makers.map((f) => ({ slug: f.slug, title: f.title, ...(f.destructive ? { destructive: true } : {}), ...(f.proven === false ? { unproven: true } : {}) })),
-      how: STATE_HOW,
-    });
+    return ask(run, { kind: 'state', state: need.state, neededBy: need.neededBy, establishedBy: need.establishedBy, how: STATE_HOW });
   }
 
   // 3. Safety: refuse anything that commits something real, unless allowed —
@@ -262,7 +245,7 @@ async function advance(run: Run): Promise<PlanState> {
   planning.seams ??= {};
   for (let i = 1; i < chain.length; i++) {
     if (planning.seams[String(i)]) continue;
-    const seam = await resolveSeam(run.app, chain[i - 1]!, chain[i]!);
+    const seam = await resolveSeam(run.app, chain[i - 1]!, chain[i]!, await graph());
     if (!seam.resolved) {
       return ask(run, { kind: 'seam', before: i, how: SEAM_HOW, ...seam.evidence });
     }

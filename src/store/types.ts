@@ -180,8 +180,12 @@ export interface Page {
   /** sig(): `<url pattern>#<8 hex>`. */
   sig: string;
   urlPattern: string;
-  /** Known ways out of this page. */
-  links: { to: string; via: { role: string; name: string } }[];
+  /**
+   * Known ways out of this page. `source`: how it's known — a run walked it,
+   * or an agent answered a seam with it; missing on links saved before that
+   * was kept. Only walked links are chained into longer routes (plan/graph.ts).
+   */
+  links: { to: string; via: { role: string; name: string }; source?: 'run' | 'agent'; seen?: number }[];
   /** Its controls when last seen — roles, names, states, options; never field values. */
   outline?: Control[];
   outlineAt?: Date;

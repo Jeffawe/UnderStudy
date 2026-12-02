@@ -8,7 +8,8 @@
  *   1. no bridge needed   the next flow opens its own page, or the first
  *                         already ends exactly where the next starts
  *   2. the page map       a run once clicked something on this page that led
- *                         to that one — click it again
+ *                         to that one — click it again. Or a few clicks, each
+ *                         walked by a run (plan/graph.ts `route`)
  *   3. navigate           same site, plain address (no ids in it) — go there
  *
  * An agent's answer to a seam question is saved to the page map, so the same
@@ -17,6 +18,7 @@
 
 import { collections } from '../store/db.js';
 import type { Flow, Step } from '../store/types.js';
+import type { Graph } from './graph.js';
 
 /** `/inventory.html#bf3dd322` → `/inventory.html` */
 const pageOf = (sig: string) => sig.slice(0, sig.lastIndexOf('#')) || sig;
@@ -35,7 +37,10 @@ export interface SeamEvidence {
 
 const brief = (s: Step) => ({ action: s.action, ...(s.role ? { role: s.role } : {}), ...(s.name ? { name: s.name } : {}) });
 
-export async function resolveSeam(app: string, from: Flow, to: Flow): Promise<Seam> {
+/** The most clicks a seam may take from the page map. */
+const MAX_HOPS = 4;
+
+export async function resolveSeam(app: string, from: Flow, to: Flow, graph: Graph): Promise<Seam> {
   const first = to.steps[0];
 
   // 1. No bridge needed.
@@ -44,16 +49,18 @@ export async function resolveSeam(app: string, from: Flow, to: Flow): Promise<Se
   const start = to.startState;
   if (end && start && end === start) return { resolved: true, steps: [], how: `${from.slug} ends where ${to.slug} starts` };
 
-  // 2. The page map knows a control on this page that leads there.
-  const { pages } = await collections();
-  const here = end ? await pages.findOne({ app, sig: end }) : null;
-  const link = start ? here?.links.find((l) => l.to === start) : undefined;
+  // 2. The page map knows the clicks from this page to that one.
   const lastUrl = from.steps.at(-1)?.url ?? from.startUrl;
-  if (link) {
+  const clicks = end && start ? graph.route(end, start, { maxHops: MAX_HOPS }) : undefined;
+  if (clicks) {
+    const origin = new URL(lastUrl).origin;
     return {
       resolved: true,
-      steps: [{ action: 'click', role: link.via.role, name: link.via.name, url: lastUrl, resolution: 'synthesized' }],
-      how: `the page map: "${link.via.name}" leads from ${pageOf(end!)} to ${pageOf(start!)}`,
+      // Each click on the page it's made on: replay matches lessons by it.
+      steps: clicks.map((c, i) => ({ action: 'click', role: c.role, name: c.name, url: i ? origin + pageOf(c.from) : lastUrl, resolution: 'synthesized' })),
+      how: clicks.length === 1
+        ? `the page map: "${clicks[0]!.name}" leads from ${pageOf(end!)} to ${pageOf(start!)}`
+        : `the page map: ${clicks.map((c) => `"${c.name}"`).join(' → ')} leads from ${pageOf(end!)} to ${pageOf(start!)}, each click walked by a run`,
     };
   }
 
@@ -71,6 +78,9 @@ export async function resolveSeam(app: string, from: Flow, to: Flow): Promise<Se
     }
   }
 
+  // None: ask, showing every known way out of the page it ends on.
+  const { pages } = await collections();
+  const here = end ? await pages.findOne({ app, sig: end }) : null;
   return {
     resolved: false,
     evidence: {

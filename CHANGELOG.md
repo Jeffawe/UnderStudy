@@ -2,6 +2,14 @@
 
 What changed in each release of `@jeffawe/understudy`. Newest first.
 
+## Unreleased
+
+### Changed
+- **Seams can take a few clicks.** When no single link joins two flows, the
+  planner chains up to 4 links from the page map, but only links a run has
+  walked; until now it looked one click away. The planner's state and seam
+  questions now go through one `Graph` (`src/plan/graph.ts`).
+
 ## 0.7.0 — 2026-12-02
 
 ### Added
