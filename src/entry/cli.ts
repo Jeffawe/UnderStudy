@@ -63,6 +63,8 @@ COMMANDS
   recordings [app]      list captured recordings
   save <hash> "<name>"  prove a recording by replaying it, then save it as a flow
   flows <app>           list an app's saved flows and how each last ran
+  graph <app>           write the app's planning graph to a Relate file to open and
+                        query (--out <file.rl>), and list what memory is missing
   replay <hash>         re-run a recording file headless
   replay <app> <flow>   re-run a saved flow; records the run, drift and findings
   prove <app> <flow>    prove a saved flow where it stands; one that buys something
@@ -1205,6 +1207,40 @@ async function cmdFlows(positional: string[]) {
   }
 }
 
+// --- graph -------------------------------------------------------------------
+
+/**
+ * Write one app's planning graph to a Relate file, to open and query: its
+ * flows, the states they need and make true, its pages and the links between
+ * them. A copy, rebuilt whole each time — documents stay the memory. Prints
+ * what's missing from memory (gaps) too.
+ */
+async function cmdGraph(positional: string[], flags: Flags) {
+  const app = positional[0] ?? fail('graph needs an app name', 'understudy graph myapp [--out ./myapp.rl]');
+  const variant = checkVariant(str(flags.get('variant')));
+  const out = resolvePath(expandHome(str(flags.get('out')) ?? join(HOME, 'graphs', `${app}${variant ? `@${variant}` : ''}.rl`)));
+  if (!out.endsWith('.rl')) fail(`--out must end in .rl (a single-file Relate store), not ${out}`);
+
+  const { loadGraphData, gapLines } = await import('../plan/graph.js');
+  const { loadRelate, relateGraph } = await import('../plan/relate.js');
+  await loadRelate().catch((e: Error) => fail(`the Relate graph engine can't load: ${e.message.split('\n')[0]}`, 'npm install @relate/relate'));
+  const data = await loadGraphData(app, variant);
+  if (!data.flows.length) fail(`no flows for '${app}' yet`, 'record one, then `understudy save <hash> "<name>"`');
+
+  await mkdir(join(out, '..'), { recursive: true });
+  const graph = await relateGraph(data, { path: out }).catch((e: Error) =>
+    fail(`couldn't write ${out}: ${e.message.split('\n')[0]}`, 'a Relate file opens in one process at a time — is it open somewhere else (relate, or another understudy graph)?'));
+
+  const states = new Set(data.flows.flatMap((f) => [...(f.requires ?? []), ...(f.establishes ?? [])]));
+  const links = data.pages.reduce((n, p) => n + p.links.length, 0);
+  console.log(`wrote ${out}`);
+  console.log(`  ${data.flows.length} flows, ${states.size} states, ${data.pages.length} pages, ${links} links${variant ? ` (as variant ${variant} sees them)` : ''}`);
+  const gaps = gapLines(graph.gaps());
+  console.log(gaps.length ? `\ngaps\n${gaps.map((g) => `  ${g}`).join('\n')}` : '\nno gaps');
+  console.log(`\nopen it: relate query -d ${out}`);
+  console.log(`  e.g. MATCH (f:Flow)-[:REQUIRES]->(s:State)<-[:ESTABLISHES]-(m:Flow) RETURN f.slug, s.name, m.slug;`);
+}
+
 async function cmdFindings(positional: string[], flags: Flags) {
   const app = positional[0] ?? fail('findings needs an app name', 'understudy findings myapp');
   const { findings } = await store.collections();
@@ -1306,6 +1342,7 @@ async function main() {
     case 'edit': return cmdEdit(rest, flags);
     case 'save': return cmdSave(rest, flags);
     case 'flows': return cmdFlows(rest);
+    case 'graph': return cmdGraph(rest, flags);
     case 'findings': return cmdFindings(rest, flags);
     case 'recall': return cmdRecall(rest, flags);
     case 'run': return cmdRun(rest, flags);

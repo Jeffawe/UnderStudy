@@ -27,3 +27,21 @@ graph-shaped parts of planning answered by a graph.
   no page state, so no route exists to find. Gaps and state chains lead.
   Found doing it: `member-has-active-bundle` is required by two flows and
   established by none.
+
+## Built
+
+1. `Graph` interface and `plainGraph` (`src/plan/graph.ts`); planner states
+   and seams ask it.
+2. Relate engine (`src/plan/relate.ts`), passing the same cases plus a
+   randomized cross-check against `plainGraph` (`test/graph.test.ts`).
+3. `UNDERSTUDY_GRAPH=relate|plain` (default `relate` here; set
+   `DEFAULT_ENGINE` to `plain` on main), falling back to plain when Relate
+   can't load. `understudy graph <app> --out <file.rl>` exports the graph and
+   prints gaps. The full suite passes on both engines.
+
+## Next
+
+4. Page links record `source` (`run` | `agent`) and `seen`, so multi-hop
+   seams can fire.
+5. Gaps in `understudy doctor` and in recall.
+6. Demo app and data; README in the hackathon template; separate repo.

@@ -7,10 +7,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { plainGraph, type Graph, type GraphData } from '../src/plan/graph.js';
+import { relateGraph } from '../src/plan/relate.js';
 import { resolveSeam } from '../src/plan/seams.js';
 import type { Flow } from '../src/store/types.js';
 
-const engines: [string, (data: GraphData) => Graph | Promise<Graph>][] = [['plain', plainGraph]];
+const engines: [string, (data: GraphData) => Graph | Promise<Graph>][] = [['plain', plainGraph], ['relate', (d) => relateGraph(d)]];
 
 const flow = (slug: string, more: Partial<GraphData['flows'][number]> = {}): GraphData['flows'][number] => ({ slug, title: slug, destructive: false, ...more });
 const link = (to: string, name: string, source?: 'run' | 'agent') => ({ to, via: { role: 'link', name }, ...(source ? { source } : {}) });
@@ -113,4 +114,48 @@ test('seam: a one-click route keeps the old wording', async () => {
   const seam = await resolveSeam('gym', from, to, plainGraph(gym));
   assert.ok(seam.resolved);
   assert.equal(seam.how, 'the page map: "Book now" leads from /shop to /schedule');
+});
+
+// --- the engines agree on memories nobody wrote by hand --------------------------
+
+/** A small seeded generator, so a failure names a memory that can be rebuilt. */
+function rng(seed: number) {
+  return () => ((seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648);
+}
+
+function randomMemory(seed: number): GraphData {
+  const r = rng(seed);
+  const pick = <T>(xs: T[]) => xs[Math.floor(r() * xs.length)]!;
+  const states = ['a', 'b', 'c', 'd', 'e', 'f'];
+  const sigs = Array.from({ length: 14 }, (_, i) => `/p${i}#1`);
+  const some = () => states.filter(() => r() < 0.25);
+  return {
+    flows: Array.from({ length: 12 }, (_, i) => flow(`f${i}`, {
+      requires: some(), establishes: some(), destructive: r() < 0.2, ...(r() < 0.2 ? { proven: false } : {}),
+      ...(r() < 0.8 ? { startState: pick(sigs) } : {}), ...(r() < 0.8 ? { endState: pick(sigs) } : {}),
+    })),
+    pages: sigs.map((sig) => ({
+      sig,
+      links: Array.from({ length: 1 + Math.floor(r() * 4) }, (_, k) => link(pick(sigs), `${sig}-${k}`, pick(['run', 'run', 'agent', undefined] as const))),
+    })),
+  };
+}
+
+test('plain and relate give the same answers on 25 random memories', async () => {
+  for (let seed = 1; seed <= 25; seed++) {
+    const data = randomMemory(seed);
+    const [plain, relate] = [plainGraph(data), await relateGraph(data)];
+    const r = rng(seed * 7);
+    const slugs = data.flows.map((f) => f.slug);
+    const sigs = data.pages.map((p) => p.sig);
+    assert.deepEqual(relate.gaps(), plain.gaps(), `gaps, seed ${seed}`);
+    for (let n = 0; n < 15; n++) {
+      const chain = slugs.filter(() => r() < 0.3);
+      const holds = ['a', 'b', 'c', 'd', 'e', 'f'].filter(() => r() < 0.2);
+      assert.deepEqual(relate.needsFor(chain, holds), plain.needsFor(chain, holds), `needsFor ${JSON.stringify(chain)} holds ${holds}, seed ${seed}`);
+      const [from, to] = [sigs[Math.floor(r() * sigs.length)]!, sigs[Math.floor(r() * sigs.length)]!];
+      const maxHops = 1 + Math.floor(r() * 4);
+      assert.deepEqual(relate.route(from, to, { maxHops }), plain.route(from, to, { maxHops }), `route ${from} → ${to} in ${maxHops}, seed ${seed}`);
+    }
+  }
 });

@@ -10,6 +10,17 @@ What changed in each release of `@jeffawe/understudy`. Newest first.
   walked; until now it looked one click away. The planner's state and seam
   questions now go through one `Graph` (`src/plan/graph.ts`).
 
+### Added
+- **A Relate graph engine** (`src/plan/relate.ts`): the same planning
+  questions in Cypher, over an in-memory graph of the app's flows, states and
+  pages, using the embedded Relate database (`@relate/relate`, an optional
+  dependency). `UNDERSTUDY_GRAPH=relate|plain` picks the engine (relate by
+  default on the `relate` branch); if Relate can't load, planning says so and
+  uses the plain one.
+- **`understudy graph <app>`** writes an app's planning graph to a Relate file
+  (`--out <file.rl>`) to open and query, and lists what memory is missing:
+  states nothing establishes, states nothing needs, flows with no recorded page.
+
 ## 0.7.0 — 2026-12-02
 
 ### Added

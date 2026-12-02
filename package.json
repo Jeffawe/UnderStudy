@@ -95,5 +95,8 @@
     "pg": {
       "optional": true
     }
+  },
+  "optionalDependencies": {
+    "@relate/relate": "1.5.0"
   }
 }
