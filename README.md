@@ -66,19 +66,19 @@ another database, set `UNDERSTUDY_DB` to its connection URL. The user name and
 password go in the URL:
 
 ```bash
-understudy config set UNDERSTUDY_DB="mongodb+srv://me:PASSWORD@cluster0.abcde.mongodb.net"
+understudy config set UNDERSTUDY_DB="mongodb+srv://<user>:<password>@<your-cluster>.mongodb.net"
 understudy doctor    # connects, creates its tables or collections, and says what it found
 ```
 
 | Database | `UNDERSTUDY_DB` |
 | --- | --- |
 | SQLite (default) | not set, or `sqlite:~/somewhere/understudy.db` for another file |
-| MongoDB / [Atlas](https://www.mongodb.com/atlas) | `mongodb+srv://user:password@cluster…` or `mongodb://user:password@host:27017` |
-| Postgres (also Neon, Supabase, CockroachDB, RDS…) | `postgres://user:password@host:5432/database` |
-| MySQL (also PlanetScale, TiDB…) | `mysql://user:password@host:3306/database` |
-| MariaDB | `mariadb://user:password@host:3306/database` |
-| SQL Server / Azure SQL | `sqlserver://user:password@host:1433/database` |
-| Oracle | `oracle://user:password@host:1521/service` |
+| MongoDB / [Atlas](https://www.mongodb.com/atlas) | `mongodb+srv://<user>:<password>@<cluster>.mongodb.net` or `mongodb://<user>:<password>@<host>:27017` |
+| Postgres (also Neon, Supabase, CockroachDB, RDS…) | `postgres://<user>:<password>@<host>:5432/<database>` |
+| MySQL (also PlanetScale, TiDB…) | `mysql://<user>:<password>@<host>:3306/<database>` |
+| MariaDB | `mariadb://<user>:<password>@<host>:3306/<database>` |
+| SQL Server / Azure SQL | `sqlserver://<user>:<password>@<host>:1433/<database>` |
+| Oracle | `oracle://<user>:<password>@<host>:1521/<service>` |
 
 - **The password stays on your machine.** `config set` writes it to
   `~/.understudy/understudy.env`, which only you can read. `understudy config`
