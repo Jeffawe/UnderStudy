@@ -94,9 +94,6 @@ understudy doctor    # connects, creates its tables or collections, and says wha
 - **It can share a database.** In a SQL database its tables are named
   `understudy_flows`, `understudy_runs`, and so on. In MongoDB it uses a
   database called `understudy`. `UNDERSTUDY_DB_NAME` changes that name.
-- **Searching by meaning** (with `EMBED_KEY` set) works on every database.
-  MongoDB uses Atlas Vector Search; the others compare your app's flows
-  directly, which is quick for the few hundred flows an app has.
 - **Switching database starts with an empty memory**: nothing is copied
   across. `MONGODB_URI` from older versions still works.
 - Connecting to a local MySQL 8 without TLS? Add `?allowPublicKeyRetrieval=true`.
