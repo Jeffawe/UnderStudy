@@ -2,7 +2,7 @@
 
 What changed in each release of `@jeffawe/understudy`. Newest first.
 
-## Unreleased
+## 0.7.0 — 2026-12-02
 
 ### Added
 - **Any database, SQLite by default.** Memory goes in a SQLite file in
