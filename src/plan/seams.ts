@@ -19,9 +19,7 @@
 import { collections } from '../store/db.js';
 import type { Flow, Step } from '../store/types.js';
 import type { Graph } from './graph.js';
-
-/** `/inventory.html#bf3dd322` → `/inventory.html` */
-const pageOf = (sig: string) => sig.slice(0, sig.lastIndexOf('#')) || sig;
+import { mergeLinks, pageOf } from '../memory/pages.js';
 
 export type Seam =
   | { resolved: true; steps: Step[]; how: string }
@@ -86,7 +84,7 @@ export async function resolveSeam(app: string, from: Flow, to: Flow, graph: Grap
     evidence: {
       from: { slug: from.slug, ...(end ? { endsOn: end } : {}), lastSteps: from.steps.slice(-3).map(brief) },
       to: { slug: to.slug, ...(start ? { startsOn: start } : {}), firstSteps: to.steps.slice(0, 3).map(brief), ...(first?.url ? { firstUrl: first.url } : {}) },
-      knownLinksFromHere: here?.links ?? [],
+      knownLinksFromHere: mergeLinks(here?.links ?? []),
     },
   };
 }
@@ -123,7 +121,7 @@ export async function acceptSeamAnswer(
     await pages.updateOne(
       { app, sig: from.endState },
       {
-        $addToSet: { links: { to: to.startState, via: { role: only.role!, name: only.name! } } },
+        $addToSet: { links: { to: to.startState, via: { role: only.role!, name: only.name! }, source: 'agent' } },
         $setOnInsert: { app, sig: from.endState, urlPattern: pageOf(from.endState), firstSeen: now, lastSeen: now },
       },
       { upsert: true },

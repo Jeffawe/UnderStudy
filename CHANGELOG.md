@@ -9,6 +9,10 @@ What changed in each release of `@jeffawe/understudy`. Newest first.
   planner chains up to 4 links from the page map, but only links a run has
   walked; until now it looked one click away. The planner's state and seam
   questions now go through one `Graph` (`src/plan/graph.ts`).
+- **Page links say how they're known.** A run's links are saved as walked
+  (`source: "run"`), an agent's seam answer as `source: "agent"`; older links
+  have neither. An agent's answer still bridges its own seam, and becomes part
+  of longer routes once a run walks it.
 
 ### Added
 - **A Relate graph engine** (`src/plan/relate.ts`): the same planning

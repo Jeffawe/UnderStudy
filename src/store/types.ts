@@ -183,9 +183,11 @@ export interface Page {
   /**
    * Known ways out of this page. `source`: how it's known — a run walked it,
    * or an agent answered a seam with it; missing on links saved before that
-   * was kept. Only walked links are chained into longer routes (plan/graph.ts).
+   * was kept. The same link may be here once per source: read them through
+   * memory/pages.ts `mergeLinks`. Only walked links are chained into longer
+   * routes (plan/graph.ts).
    */
-  links: { to: string; via: { role: string; name: string }; source?: 'run' | 'agent'; seen?: number }[];
+  links: { to: string; via: { role: string; name: string }; source?: 'run' | 'agent' }[];
   /** Its controls when last seen — roles, names, states, options; never field values. */
   outline?: Control[];
   outlineAt?: Date;

@@ -106,8 +106,9 @@ export async function recordRun(opts: {
       { upsert: true },
     );
     // A link belongs to the page it leaves FROM: "on prev, clicking `via` leads to sig".
+    // Walked, so trusted as a step in longer routes (memory/pages.ts mergeLinks).
     if (prev && prev !== sig && via) {
-      await c.pages.updateOne({ app, sig: prev }, { $addToSet: { links: { to: sig, via } } });
+      await c.pages.updateOne({ app, sig: prev }, { $addToSet: { links: { to: sig, via, source: 'run' } } });
     }
     prev = sig;
   }

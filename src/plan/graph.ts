@@ -26,6 +26,7 @@
 import { collections } from '../store/db.js';
 import type { Flow, Page } from '../store/types.js';
 import { pickVariant } from '../flows/variants.js';
+import { mergeLinks } from '../memory/pages.js';
 
 /** What a graph needs of a flow: never its steps or embedding. */
 export type GraphFlow = Pick<Flow, 'slug' | 'title' | 'destructive' | 'requires' | 'establishes' | 'startState' | 'endState'> & { proven?: boolean | undefined };
@@ -116,7 +117,7 @@ export async function loadGraphData(app: string, variant?: string): Promise<Grap
     c.flows.find({ app }, { projection: { slug: 1, variant: 1, title: 1, destructive: 1, proven: 1, requires: 1, establishes: 1, startState: 1, endState: 1 } }).toArray(),
     c.pages.find({ app }, { projection: { sig: 1, links: 1 } }).toArray(),
   ]);
-  return { flows: pickVariant(flows, variant), pages };
+  return { flows: pickVariant(flows, variant), pages: pages.map((p) => ({ sig: p.sig, links: mergeLinks(p.links) })) };
 }
 
 const maker = (f: GraphFlow): Maker => ({

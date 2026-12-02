@@ -118,6 +118,10 @@ test('plan: decompose → bind segments from two recordings → seams → run', 
   const run = await runs.findOne({ _id: recorded.runId });
   assert.equal(run?.status, 'passed');
   assert.equal(run?.question, undefined);
+
+  // The pages it walked between are links a run has seen: trusted for longer routes.
+  const walked = (await (await collections()).pages.find({ app: 'shop' }).toArray()).flatMap((p) => p.links);
+  assert.ok(walked.some((l) => l.source === 'run' && l.to.startsWith('/cart#')), JSON.stringify(walked));
 });
 
 test('plan: a seam it can\'t bridge is asked, never guessed', { timeout: 60_000 }, async () => {
@@ -148,6 +152,8 @@ test('plan: a seam it can\'t bridge is asked, never guessed', { timeout: 60_000 
   const third = await start({ app: 'shop', goal: 'reorder', subGoals: ['log-in', 'reorder'], dryRun: true });
   assert.equal(third.status, 'planned', 'the answer was remembered in the page map');
   if (third.status === 'planned') assert.match(third.seams[0]!.how, /the page map/);
+  const answered = (await (await collections()).pages.find({ app: 'shop' }).toArray()).flatMap((p) => p.links).filter((l) => l.to === '/orders/:id#00000000');
+  assert.deepEqual(answered.map((l) => [l.via.name, l.source]), [['Profile', 'agent']], 'kept as an agent\'s answer: good for this seam, not as a step in longer routes');
   await flows.deleteOne({ app: 'shop', slug: 'reorder' });
 });
 

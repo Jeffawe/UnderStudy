@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 import { plainGraph, type Graph, type GraphData } from '../src/plan/graph.js';
 import { relateGraph } from '../src/plan/relate.js';
 import { resolveSeam } from '../src/plan/seams.js';
+import { mergeLinks } from '../src/memory/pages.js';
 import type { Flow } from '../src/store/types.js';
 
 const engines: [string, (data: GraphData) => Graph | Promise<Graph>][] = [['plain', plainGraph], ['relate', (d) => relateGraph(d)]];
@@ -158,4 +159,22 @@ test('plain and relate give the same answers on 25 random memories', async () =>
       assert.deepEqual(relate.route(from, to, { maxHops }), plain.route(from, to, { maxHops }), `route ${from} → ${to} in ${maxHops}, seed ${seed}`);
     }
   }
+});
+
+// --- one link, stored once per kind of evidence ----------------------------------
+
+test('mergeLinks: one link per destination and control, with the strongest evidence', () => {
+  const via = (name: string) => ({ role: 'link', name });
+  assert.deepEqual(mergeLinks([
+    { to: '/b', via: via('B') },
+    { to: '/c', via: via('C'), source: 'agent' },
+    { to: '/b', via: via('B'), source: 'agent' },
+    { to: '/b', via: via('B'), source: 'run' },
+    { to: '/c', via: via('C') },
+    { to: '/b', via: via('Other way to B') },
+  ]), [
+    { to: '/b', via: via('B'), source: 'run' },
+    { to: '/c', via: via('C'), source: 'agent' },
+    { to: '/b', via: via('Other way to B') },
+  ]);
 });

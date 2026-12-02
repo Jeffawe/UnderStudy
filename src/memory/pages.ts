@@ -11,10 +11,31 @@
 
 import { collections } from '../store/db.js';
 import { diffOutline, type Control, type OutlineDiff } from '../core/outline.js';
-import type { Flow } from '../store/types.js';
+import type { Flow, Page } from '../store/types.js';
 
 /** `/inventory.html#bf3dd322` → `/inventory.html` */
 export const pageOf = (sig: string) => sig.slice(0, sig.lastIndexOf('#')) || sig;
+
+type Link = Page['links'][number];
+const TRUST = { run: 2, agent: 1 } as const;
+
+/**
+ * A page's links, one per destination and control, each with the strongest
+ * evidence for it. Writers only ever add (`$addToSet`, the same on every
+ * database): a run adds `source: 'run'`, an agent's seam answer
+ * `source: 'agent'`, and links from before either was kept have none. So one
+ * link can be stored up to three times; a run walking a link an agent gave
+ * makes it a walked link, with nothing rewritten.
+ */
+export function mergeLinks(links: Link[]): Link[] {
+  const best = new Map<string, Link>();
+  for (const l of links) {
+    const key = JSON.stringify([l.to, l.via.role, l.via.name]);
+    const had = best.get(key);
+    if (!had || (l.source ? TRUST[l.source] : 0) > (had.source ? TRUST[had.source] : 0)) best.set(key, l); // keeps its first place
+  }
+  return [...best.values()];
+}
 
 /** Keep what a page looks like now. */
 export async function rememberOutline(app: string, sig: string, outline: Control[], at = new Date()): Promise<void> {

@@ -18,8 +18,11 @@ graph-shaped parts of planning answered by a graph.
   CUT_FROM, EXTENDS, STARTS_ON/ENDS_ON, LINKS_TO {role, name, source, seen},
   PLANNED, RAISED. No Step nodes until a question needs them. `authenticated`
   stays a precondition, not a State.
-- **Page links get `source`** (`run` | `agent`) and `seen`; links saved before
-  that are `unknown` and left out of trusted routes.
+- **Page links get `source`** (`run` | `agent`); links saved before that have
+  none and are left out of trusted routes. Writers only add (`$addToSet`, since
+  the update language can't change one array element on every database), so
+  a link may be stored once per source; `mergeLinks` keeps the strongest. No
+  `seen` count: nothing read it, and counting needs an in-place update.
 - **`gaps()`** (states nobody establishes, states nobody needs, flows without
   page states) shows in `understudy doctor` and in recall.
 - **Why not the headline: multi-hop seams.** On the user's memory (2 apps, 140
@@ -39,9 +42,10 @@ graph-shaped parts of planning answered by a graph.
    can't load. `understudy graph <app> --out <file.rl>` exports the graph and
    prints gaps. The full suite passes on both engines.
 
+4. Page links record `source`: runs `run`, seam answers `agent`, merged on
+   read (`src/memory/pages.ts` `mergeLinks`).
+
 ## Next
 
-4. Page links record `source` (`run` | `agent`) and `seen`, so multi-hop
-   seams can fire.
 5. Gaps in `understudy doctor` and in recall.
 6. Demo app and data; README in the hackathon template; separate repo.
