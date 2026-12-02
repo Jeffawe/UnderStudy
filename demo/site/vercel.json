@@ -1,0 +1,9 @@
+{
+  "cleanUrls": true,
+  "trailingSlash": false,
+  "rewrites": [
+    { "source": "/category/:slug", "destination": "/category.html" },
+    { "source": "/products/:id", "destination": "/product.html" },
+    { "source": "/orders/:id", "destination": "/order.html" }
+  ]
+}
