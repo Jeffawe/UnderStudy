@@ -15,9 +15,18 @@ const dir = await mkdtemp(join(tmpdir(), 'understudy-graph-'));
 process.env.UNDERSTUDY_DB = `sqlite:${join(dir, 'memory.db')}`;
 const { collections, close } = await import('../src/store/db.js');
 const { engineSetting, makeGraph } = await import('../src/plan/graph.js');
+const { recall } = await import('../src/memory/recall.js');
 after(async () => { await close(); await rm(dir, { recursive: true, force: true }); });
 
 const TSX = import.meta.resolve('tsx');
+
+/** Run the CLI as a user would, against this file's memory. */
+function cli(...args: string[]): string {
+  const clean = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(MONGODB_|EMBED_|UNDERSTUDY_)/.test(k)));
+  return execFileSync(process.execPath, ['--import', TSX, resolve('src/entry/cli.ts'), ...args], {
+    cwd: dir, env: { ...clean, UNDERSTUDY_DB: process.env.UNDERSTUDY_DB!, UNDERSTUDY_HOME: join(dir, 'home') },
+  }).toString();
+}
 
 test('UNDERSTUDY_GRAPH picks the engine: relate by default on this branch, plain when asked', async () => {
   assert.equal(engineSetting({}), 'relate');
@@ -39,10 +48,7 @@ test('understudy graph: writes a Relate file of the app, and lists its gaps', as
   await pages.insertOne({ app: 'gym', sig: '/home#1', urlPattern: '/home', links: [{ to: '/schedule#1', via: { role: 'link', name: 'Schedule' }, source: 'run' }], firstSeen: now, lastSeen: now });
 
   const out = join(dir, 'gym.rl');
-  const clean = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(MONGODB_|EMBED_|UNDERSTUDY_)/.test(k)));
-  const printed = execFileSync(process.execPath, ['--import', TSX, resolve('src/entry/cli.ts'), 'graph', 'gym', '--out', out], {
-    cwd: dir, env: { ...clean, UNDERSTUDY_DB: process.env.UNDERSTUDY_DB!, UNDERSTUDY_HOME: join(dir, 'home') },
-  }).toString();
+  const printed = cli('graph', 'gym', '--out', out);
   assert.match(printed, /2 flows, 1 states, 1 pages, 1 links/);
   assert.match(printed, /state "has-bundle" is needed by book-class, but no flow establishes it/);
 
@@ -52,4 +58,20 @@ test('understudy graph: writes a Relate file of the app, and lists its gaps', as
     UNION ALL
     MATCH (:Page {sig: '/home#1'})-[r:LINKS_TO]->(p:Page) RETURN r.name AS flow, p.sig AS state`).rows;
   assert.deepEqual(rows, [{ flow: 'book-class', state: 'has-bundle' }, { flow: 'Schedule', state: '/schedule#1' }]);
+});
+
+test('recall (as the MCP tool calls it) says what memory is missing around the flow it found', async () => {
+  const r = await recall('gym', 'book-class', { withSteps: true });
+  assert.equal(r.best?.slug, 'book-class');
+  assert.deepEqual(r.gaps, ['state "has-bundle" is needed by book-class, but no flow establishes it — a plan can only be told it already holds']);
+  assert.match(r.why, /it needs has-bundle, which no flow establishes/);
+  assert.equal((await recall('gym', 'log-in', { withSteps: true })).gaps, undefined, 'nothing missing around log-in');
+  assert.equal((await recall('gym', 'book-class')).gaps, undefined, 'the planner\'s recall (no steps) skips it');
+});
+
+test('understudy recall and doctor print the gaps', () => {
+  assert.match(cli('recall', 'gym', 'book-class'), /^gap {6}state "has-bundle" is needed by book-class/m);
+  const doctor = cli('doctor');
+  assert.match(doctor, /^graph {6}Relate, embedded$/m);
+  assert.match(doctor, /^gap {8}gym: state "has-bundle" is needed by book-class/m);
 });

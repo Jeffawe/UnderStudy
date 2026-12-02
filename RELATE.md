@@ -45,7 +45,9 @@ graph-shaped parts of planning answered by a graph.
 4. Page links record `source`: runs `run`, seam answers `agent`, merged on
    read (`src/memory/pages.ts` `mergeLinks`).
 
+5. Gaps in recall (`gaps`, with steps only: the planner's own recall skips
+   building a graph) and in `understudy doctor`.
+
 ## Next
 
-5. Gaps in `understudy doctor` and in recall.
 6. Demo app and data; README in the hackathon template; separate repo.

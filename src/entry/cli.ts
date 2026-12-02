@@ -266,6 +266,20 @@ async function cmdDoctor() {
     console.log('           (full Chromium not installed — only needed for record --new-browser and --headed)');
   }
 
+  // The planning graph: which engine answers, and what each app's memory is missing.
+  const { engineSetting, gapLines, loadGraph, makeGraph } = await import('../plan/graph.js');
+  const engine = (await makeGraph({ flows: [], pages: [] })).engine;
+  console.log(`graph      ${engine === 'relate' ? 'Relate, embedded' : engineSetting() === 'relate' ? "plain — Relate can't load (see above)" : 'plain (UNDERSTUDY_GRAPH=plain)'}`);
+  const { flows } = await store.collections();
+  for (const app of ((await flows.distinct('app')) as string[]).sort()) {
+    const gaps = (await loadGraph(app)).gaps();
+    const unmade = gapLines({ ...gaps, unusedStates: [], flowsWithoutPages: [] });
+    const others = gaps.unusedStates.length + gaps.flowsWithoutPages.length;
+    if (!unmade.length && !others) continue;
+    for (const line of unmade) console.log(`gap        ${app}: ${line}`);
+    if (others) console.log(`gap        ${app}: ${others} more (states nothing needs, flows without pages) — understudy graph ${app}`);
+  }
+
   const states = await store.waitForVectorIndexes(60_000).catch(() => store.vectorIndexStates());
   for (const s of states) {
     console.log(`vector     ${s.collection.padEnd(6)} ${s.queryable ? 'ready' : `NOT READY (${s.status})`}`);
@@ -751,6 +765,7 @@ function printRecall(r: Recall, showSteps = false) {
   for (const need of r.needs ?? []) {
     console.log(`needs    ${need.placeholder} — from ${need.readFrom.join(' or ')}: ${need.set ? 'set' : 'NOT SET'}`);
   }
+  for (const gap of r.gaps ?? []) console.log(`gap      ${gap}`);
 }
 
 /** What memory knows about a goal. A database query: no browser, nothing runs. */

@@ -19,6 +19,7 @@ import type { Cutoffs, Flow, Note, Step } from '../store/types.js';
 import { collections, vectorSearch } from '../store/db.js';
 import { checkVariant, pickVariant, resolveFlow, runsOf, variantDiff } from '../flows/variants.js';
 import { flowPagesChanged, type PageChange } from './pages.js';
+import { gapLines, gapsOf, loadGraph } from '../plan/graph.js';
 import { embed, embedderConfig, VOYAGE_DEFAULT, type EmbedderConfig } from '../store/embed.js';
 import { valuesFromEnv, valueEnvNames } from '../store/settings.js';
 import { describeResponse, forced, humanUntil, literalValue, responseCheckOf, valueRefsOf } from '../core/recording.js';
@@ -190,6 +191,12 @@ export interface Recall {
   differsFromMain?: string[];
   /** The best flow's pages, seen looking different since it last passed. */
   pagesChanged?: PageChange[];
+  /**
+   * With steps: what memory is missing around the best flow — a state it needs
+   * that no flow establishes (a plan can only be told it already holds), or a
+   * page never recorded where it starts or ends (no seam is found there).
+   */
+  gaps?: string[];
 }
 
 /**
@@ -411,13 +418,20 @@ export async function recall(app: string, goal: string, opts: { limit?: number; 
   if (!r.best) return r;
   const flow = await resolveFlow(app, r.best.slug, r.best.variant);
   const changed = flow ? await flowPagesChanged(app, flow, r.best.lastPassed) : [];
+  // How the flow connects to the rest of memory — only for whoever reads the
+  // steps; the planner asks its own questions of the graph.
+  const gaps = opts.withSteps ? gapsOf((await loadGraph(app, opts.variant)).gaps(), r.best.slug) : undefined;
+  const unmade = gaps?.unmadeStates.map((g) => g.state) ?? [];
+  let why = r.why;
+  if (changed.length) why += ` — and since it last passed, ${changed.map((c) => c.page).join(', ')} ${changed.length === 1 ? 'has' : 'have'} been seen looking different (see pagesChanged)`;
+  if (unmade.length) why += ` — it needs ${unmade.join(', ')}, which no flow establishes: a plan can only be told it already holds (see gaps)`;
+  const gapList = gaps ? gapLines(gaps) : [];
   return {
     ...r,
+    why,
     ...(r.best.variant ? { differsFromMain: await variantDiff(app, r.best.slug, r.best.variant) } : {}),
-    ...(changed.length ? {
-      pagesChanged: changed,
-      why: `${r.why} — and since it last passed, ${changed.map((c) => c.page).join(', ')} ${changed.length === 1 ? 'has' : 'have'} been seen looking different (see pagesChanged)`,
-    } : {}),
+    ...(changed.length ? { pagesChanged: changed } : {}),
+    ...(gapList.length ? { gaps: gapList } : {}),
   };
 }
 

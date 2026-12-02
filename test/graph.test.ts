@@ -6,7 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { plainGraph, type Graph, type GraphData } from '../src/plan/graph.js';
+import { gapsOf, plainGraph, type Graph, type GraphData } from '../src/plan/graph.js';
 import { relateGraph } from '../src/plan/relate.js';
 import { resolveSeam } from '../src/plan/seams.js';
 import { mergeLinks } from '../src/memory/pages.js';
@@ -89,6 +89,15 @@ for (const [engine, make] of engines) {
     assert.deepEqual(gaps.flowsWithoutPages, [{ slug: 'book-class', missing: ['end'] }, { slug: 'refer-friend', missing: ['start', 'end'] }]);
   });
 }
+
+test('gapsOf: only what affects one flow', () => {
+  const gaps = plainGraph(gym).gaps();
+  assert.deepEqual(gapsOf(gaps, 'refer-friend'), {
+    unmadeStates: [{ state: 'has-referral-code', neededBy: ['refer-friend'] }], unusedStates: [],
+    flowsWithoutPages: [{ slug: 'refer-friend', missing: ['start', 'end'] }],
+  });
+  assert.deepEqual(gapsOf(gaps, 'log-in'), { unmadeStates: [], unusedStates: [], flowsWithoutPages: [] });
+});
 
 // --- seams: what a route becomes -------------------------------------------------
 

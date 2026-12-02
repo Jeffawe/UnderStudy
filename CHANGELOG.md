@@ -24,6 +24,10 @@ What changed in each release of `@jeffawe/understudy`. Newest first.
 - **`understudy graph <app>`** writes an app's planning graph to a Relate file
   (`--out <file.rl>`) to open and query, and lists what memory is missing:
   states nothing establishes, states nothing needs, flows with no recorded page.
+- **Gaps in recall and doctor.** Recall (with steps, as agents get it) lists
+  what memory lacks around the flow it found, in `gaps`, and says so in `why`
+  when the flow needs a state no flow establishes. `understudy doctor` says
+  which graph engine answers, and each app's gaps.
 
 ## 0.7.0 — 2026-12-02
 

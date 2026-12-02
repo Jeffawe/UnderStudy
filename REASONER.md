@@ -9,7 +9,9 @@ remembers. It calls no model: you answer its questions.
   flow's steps (each with an `id`), the login values they need (`needs`), its
   `{{variables}}` and their defaults (`vars`), and whether it's **stale** (last
   run failed, or passed on a path nobody accepted; `why`, `pagesChanged`).
-  Check a stale step before trusting it.
+  Check a stale step before trusting it. `gaps` says what memory lacks around
+  it: a state no flow establishes means ask the user whether it holds, or
+  record the flow that makes it true.
 - **Another value?** Pass it in `values` (`{"bundle": "Starter"}`); unpassed
   variables use their defaults. One run per value.
 - **Reach the goal however works** (`understudy_run` or your own browser) and

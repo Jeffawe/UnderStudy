@@ -205,3 +205,16 @@ export function gapLines(gaps: Gaps): string[] {
     ...gaps.flowsWithoutPages.map((g) => `flow ${g.slug} has no recorded ${g.missing.join(' or ')} page, so no seam is found ${g.missing.length === 2 ? 'to or from' : g.missing[0] === 'start' ? 'to' : 'from'} it`),
   ];
 }
+
+/**
+ * The gaps that affect one flow: states it needs that nothing establishes,
+ * and its own missing pages. States it makes that nothing needs are left out
+ * — usually just its outcome.
+ */
+export function gapsOf(gaps: Gaps, slug: string): Gaps {
+  return {
+    unmadeStates: gaps.unmadeStates.filter((g) => g.neededBy.includes(slug)).map((g) => ({ ...g, neededBy: [slug] })),
+    unusedStates: [],
+    flowsWithoutPages: gaps.flowsWithoutPages.filter((g) => g.slug === slug),
+  };
+}
