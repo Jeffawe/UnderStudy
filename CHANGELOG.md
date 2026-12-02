@@ -2,6 +2,31 @@
 
 What changed in each release of `@jeffawe/understudy`. Newest first.
 
+## Unreleased
+
+### Added
+- **Any database, SQLite by default.** Memory goes in a SQLite file in
+  `~/.understudy` unless `UNDERSTUDY_DB` names another: `sqlite:<path>`, or a
+  `mongodb://` / `mongodb+srv://` string. No Docker or Atlas needed to start.
+  SQLite searches by meaning in memory, so it needs no vector index.
+- **Postgres, MySQL, MariaDB, SQL Server and Oracle** too:
+  `UNDERSTUDY_DB=postgres://…` (also `mysql://`, `mariadb://`, `sqlserver://`,
+  `oracle://`). Services that speak their protocols work the same way
+  (CockroachDB, Neon, Supabase, PlanetScale, RDS…). Their drivers (`pg`,
+  `mysql2`, `mssql`, `oracledb`) aren't installed with Understudy: the first
+  use installs the one it needs into `~/.understudy/drivers`, unless
+  `UNDERSTUDY_NO_INSTALL` is set.
+- Each database is an adapter (`src/store/adapter.ts`) that answers the same
+  queries. In a SQL database Understudy's tables are named
+  `<UNDERSTUDY_DB_NAME>_<collection>` (`understudy_flows`), so it can share a
+  database; in MongoDB, `UNDERSTUDY_DB_NAME` is the database.
+
+### Changed
+- `MONGODB_URI` and `MONGODB_DB` still work, so existing MongoDB setups carry
+  on unchanged. Nothing is moved from MongoDB to SQLite.
+- Needs Node 22.13 or newer (for the built-in `node:sqlite`).
+- `understudy doctor` and `understudy config` name the database in use.
+
 ## 0.6.0 — 2026-12-01
 
 **Upgrade every machine that shares a database.** Steps get ids the first time

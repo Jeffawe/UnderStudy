@@ -12,7 +12,7 @@
  * That constraint is what makes it safe to let an agent do this at all.
  *
  * This file is the contract: the request, the answer's schema, and the
- * validator. src/flows/distill.ts builds requests from MongoDB and saves answers.
+ * validator. src/flows/distill.ts builds requests from the database and saves answers.
  */
 
 import { triggerProblems } from './trigger.js';
@@ -20,7 +20,7 @@ import type { RawRecording } from './recording.js';
 import type { ReplayResult } from './replay.js';
 /**
  * What the app already knows, handed to the distiller so it reuses existing
- * segment slugs instead of inventing synonyms. Built from MongoDB in phase 4.
+ * segment slugs instead of inventing synonyms. Built from the database.
  */
 export interface Vocabulary {
   /** Reusable segments — the primary vocabulary, what a sub-goal binds to. */

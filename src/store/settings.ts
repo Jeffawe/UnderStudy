@@ -1,5 +1,5 @@
 /**
- * Where settings come from — MONGODB_URI, EMBED_*, and login values.
+ * Where settings come from — UNDERSTUDY_DB, EMBED_*, and login values.
  *
  * Understudy is installed, not cloned, so it can't rely on a .env beside its
  * code. Highest wins:

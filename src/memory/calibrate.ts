@@ -296,6 +296,6 @@ export async function recalibrateAll(): Promise<{ refitted: Calibration[]; witho
   for (const app of withGoals) {
     if (await flows.findOne({ app })) refitted.push(await calibrate(app));
   }
-  const all = await flows.distinct('app');
+  const all = (await flows.distinct('app')) as string[];
   return { refitted, withoutGoals: all.filter((a) => !withGoals.includes(a)) };
 }

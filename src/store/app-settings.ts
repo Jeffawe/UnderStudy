@@ -27,18 +27,16 @@ export function envTimeoutMs(): number | undefined {
 
 /**
  * How long a step of this app may wait: the app's own setting, else
- * UNDERSTUDY_TIMEOUT_MS, else undefined (replay's default). Without a database
- * (replaying a recording file) only the environment counts.
+ * UNDERSTUDY_TIMEOUT_MS, else undefined (replay's default). When the database
+ * can't be reached, only the environment counts.
  */
 export async function timeoutFor(app: string): Promise<number | undefined> {
   let own: number | undefined;
-  if (process.env.MONGODB_URI) {
-    // A database that can't be reached doesn't stop a replay over a setting.
-    own = await collections()
-      .then(({ apps }) => apps.findOne({ slug: app }, { projection: { timeoutMs: 1 } }))
-      .then((a) => a?.timeoutMs)
-      .catch(() => undefined);
-  }
+  // A database that can't be reached doesn't stop a replay over a setting.
+  own = await collections()
+    .then(({ apps }) => apps.findOne({ slug: app }, { projection: { timeoutMs: 1 } }))
+    .then((a) => a?.timeoutMs)
+    .catch(() => undefined);
   return own ?? envTimeoutMs();
 }
 

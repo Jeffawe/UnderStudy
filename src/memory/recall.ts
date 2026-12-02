@@ -444,8 +444,8 @@ async function recallFlows(app: string, goal: string, opts: { limit?: number; wi
     const [vector] = await embed([goal], 'query', cfg);
     const [flows, notes, rule] = await Promise.all([
       // Extra, since other variants' copies are dropped after.
-      vectorSearch(c.flows, app, vector!, { limit: limit * 3 }).then((found) => pickVariant(found, variant).slice(0, limit)),
-      vectorSearch(c.notes, app, vector!, { limit }),
+      vectorSearch<Flow>('flows', app, vector!, { limit: limit * 3 }).then((found) => pickVariant(found, variant).slice(0, limit)),
+      vectorSearch<Note>('notes', app, vector!, { limit }),
       cutoffsFor(app, cfg),
     ]);
     const matches = await withHistory(app, rank(flows.map((f) => toMatch(f, f.score))), variant);

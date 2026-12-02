@@ -1,56 +1,116 @@
 /**
- * Connecting to MongoDB, and making sure every collection and index exists.
+ * Which database Understudy keeps its memory in, and the calls everything else
+ * makes on it. One setting, a URL whose scheme picks the database:
  *
- * One setting: MONGODB_URI. Local Community Edition and Atlas use the same
- * driver and the same queries, so switching between them is only a change of
- * connection string. MONGODB_DB picks the database name (default `understudy`).
+ *   UNDERSTUDY_DB=mongodb+srv://…  or  mongodb://…    MongoDB, Atlas (and what speaks MongoDB's protocol)
+ *   UNDERSTUDY_DB=postgres://user:pw@host/db          Postgres (CockroachDB, Neon, Supabase, RDS…)
+ *   UNDERSTUDY_DB=mysql://…  or  mariadb://…          MySQL, MariaDB (PlanetScale, TiDB…)
+ *   UNDERSTUDY_DB=sqlserver://…  or  mssql://…        SQL Server, Azure SQL
+ *   UNDERSTUDY_DB=oracle://user:pw@host:1521/service  Oracle
+ *   UNDERSTUDY_DB=sqlite  or  sqlite:<path>           a file (~/.understudy/understudy.db)
+ *
+ * Nothing set is SQLite. MONGODB_URI, the old name, still works.
+ * UNDERSTUDY_DB_NAME (or MONGODB_DB), `understudy` unless set, is the database
+ * within a MongoDB server; in a SQL database it starts the table names
+ * (`understudy_flows`), so Understudy can share a database with anything else.
+ *
+ * Every database holds the same documents (store/types.ts) and answers the same
+ * queries: see store/adapter.ts for what one must do, and how to add another.
  */
 
-import './settings.js'; // loads settings before anything reads them
-import { MongoClient, type Db, type Collection, type Document } from 'mongodb';
+import { join } from 'node:path';
+import { HOME, expandHome } from './settings.js'; // also loads settings before anything reads them
 import type { App, Flow, Page, Note, Finding, Run, EmbedderMeta } from './types.js';
+import { SCHEMA, type Adapter, type Collection, type Document, type VectorIndexState } from './adapter.js';
 import { embedderConfig } from './embed.js';
 import { withIds } from '../core/step-ids.js';
+import { describeMongoUri } from './mongo.js';
+import { withoutCredentials } from './sql.js';
+
+export type { Collection, VectorIndexState };
 
 /** Vector length when no model has ever been configured. */
 const DEFAULT_DIMS = 1024;
 
-let client: MongoClient | undefined;
-let db: Db | undefined;
+/** Each database there is an adapter for, by the schemes of its URLs. */
+const KINDS = {
+  mongodb: { schemes: ['mongodb', 'mongodb+srv'], label: 'MongoDB' },
+  postgres: { schemes: ['postgres', 'postgresql'], label: 'Postgres' },
+  mysql: { schemes: ['mysql', 'mariadb'], label: 'MySQL/MariaDB' },
+  mssql: { schemes: ['sqlserver', 'mssql'], label: 'SQL Server' },
+  oracle: { schemes: ['oracle'], label: 'Oracle' },
+  sqlite: { schemes: ['sqlite'], label: 'SQLite' },
+} as const;
+export type DbKind = keyof typeof KINDS;
 
-export function mongoUri(): string {
-  const uri = process.env.MONGODB_URI;
-  if (!uri) {
-    throw new Error(
-      'MONGODB_URI is not set. Run: understudy config set MONGODB_URI="…" ' +
-        '(or set it in the env block of your MCP config) — e.g. ' +
-        'mongodb://localhost:27017/?directConnection=true for local Community, ' +
-        'or your Atlas mongodb+srv://… string.',
-    );
+export interface DbChoice {
+  kind: DbKind;
+  /** The connection string, or the SQLite file. */
+  target: string;
+  name: string;
+  /** Where the choice came from, for `understudy config`. */
+  from: string;
+}
+
+/** The database the settings name, without connecting. */
+export function dbChoice(env = process.env): DbChoice {
+  const name = env.UNDERSTUDY_DB_NAME?.trim() || env.MONGODB_DB?.trim() || 'understudy';
+  const url = env.UNDERSTUDY_DB?.trim() || env.MONGODB_URI?.trim();
+  const from = env.UNDERSTUDY_DB?.trim() ? 'UNDERSTUDY_DB' : env.MONGODB_URI?.trim() ? 'MONGODB_URI' : 'the default';
+  if (!url || url === 'sqlite' || url === 'sqlite:') return { kind: 'sqlite', target: join(HOME, 'understudy.db'), name, from };
+  if (url.startsWith('sqlite:')) {
+    const path = url.slice('sqlite:'.length).replace(/^\/\/(?=\/)/, ''); // sqlite:///abs and sqlite:/abs are the same file
+    return { kind: 'sqlite', target: path === ':memory:' ? path : expandHome(path), name, from };
   }
-  return uri;
+  const scheme = /^([a-z][a-z0-9+.-]*):\/\//i.exec(url)?.[1]?.toLowerCase();
+  const kind = (Object.keys(KINDS) as DbKind[]).find((k) => (KINDS[k].schemes as readonly string[]).includes(scheme ?? ''));
+  if (kind) return { kind, target: url, name, from };
+  throw new Error(
+    `${from}=${scheme ? `${scheme}://…` : '…'} — Understudy has no adapter for ${scheme ? `"${scheme}"` : 'that'}. ` +
+      `It knows ${Object.values(KINDS).map((k) => `${k.label} (${k.schemes.map((s) => `${s}:`).join(' ')})`).join(', ')}.`,
+  );
 }
 
-/** Host only, never credentials — safe to print. */
-export function describeUri(uri = mongoUri()): string {
-  return uri.replace(/^mongodb(\+srv)?:\/\/(?:[^@/]*@)?([^/?]+).*$/, 'mongodb$1://$2');
+/** The chosen database in one line, without connecting — never credentials. */
+export function describeChoice(c = dbChoice()): string {
+  if (c.kind === 'sqlite') return `SQLite ${c.target} (tables ${c.name}_*)`;
+  if (c.kind === 'mongodb') return `MongoDB ${describeMongoUri(c.target)} (database ${c.name})`;
+  return `${KINDS[c.kind].label} ${withoutCredentials(c.target)} (tables ${c.name}_*)`;
 }
 
-export async function connect(): Promise<Db> {
-  if (db) return db;
-  client = new MongoClient(mongoUri(), { serverSelectionTimeoutMS: 8000 });
-  await client.connect();
-  db = client.db(process.env.MONGODB_DB ?? 'understudy');
-  return db;
+let open: Promise<Adapter> | undefined;
+
+/** The database, connected (once). Each adapter, and its driver, loads only when chosen. */
+export function connect(): Promise<Adapter> {
+  open ??= (async () => {
+    const c = dbChoice();
+    switch (c.kind) {
+      case 'mongodb': return (await import('./mongo.js')).openMongo(c.target, c.name);
+      case 'postgres': return (await import('./postgres.js')).openPostgres(c.target, c.name);
+      case 'mysql': return (await import('./mysql.js')).openMysql(c.target, c.name);
+      case 'mssql': return (await import('./mssql.js')).openMssql(c.target, c.name);
+      case 'oracle': return (await import('./oracle.js')).openOracle(c.target, c.name);
+      case 'sqlite': return (await import('./sqlite.js')).openSqlite(c.target, c.name);
+    }
+  })().catch((err) => {
+    open = undefined;
+    throw err;
+  });
+  return open;
 }
 
 export async function close(): Promise<void> {
-  await client?.close();
-  client = undefined;
-  db = undefined;
+  const was = open;
+  open = undefined;
+  await (await was?.catch(() => undefined))?.close();
 }
 
-/** Typed handles to the six collections. */
+/** Where the memory is, for messages — never credentials. */
+export async function describeDb(): Promise<string> {
+  return (await connect()).describe;
+}
+
+/** Typed handles to the collections. */
 export async function collections() {
   const d = await connect();
   return {
@@ -61,48 +121,6 @@ export async function collections() {
     findings: d.collection<Finding>('findings'),
     runs: d.collection<Run>('runs'),
     meta: d.collection<EmbedderMeta>('meta'),
-  };
-}
-
-/** Ordinary indexes: the lookups every command does. */
-const INDEXES: Record<string, { key: Document; unique?: boolean }[]> = {
-  apps: [{ key: { slug: 1 }, unique: true }],
-  // A variant is its own flow under the same name. A main flow has no `variant`,
-  // which the index treats as null: one main flow per name, and one per variant.
-  flows: [{ key: { app: 1, slug: 1, variant: 1 }, unique: true }],
-  pages: [{ key: { app: 1, sig: 1 }, unique: true }],
-  notes: [{ key: { app: 1, kind: 1 } }],
-  findings: [{ key: { app: 1, fingerprint: 1 }, unique: true }, { key: { app: 1, status: 1 } }],
-  runs: [{ key: { app: 1, startedAt: -1 } }],
-};
-
-/**
- * Vector indexes: flows and notes are what recall searches. `app` and `kind`
- * are filter fields so a search never crosses apps. The free Atlas tier allows
- * three search indexes per cluster; these are two.
- */
-export const VECTOR_INDEX = 'embedding';
-const VECTOR_COLLECTIONS = ['flows', 'notes'] as const;
-
-/** What listSearchIndexes returns. The driver types it as just `{ name }`. */
-interface SearchIndexInfo {
-  name: string;
-  status?: string;
-  queryable?: boolean;
-  latestDefinition?: Document;
-}
-
-async function vectorIndexInfo(coll: Collection<Document>): Promise<SearchIndexInfo | undefined> {
-  return (await coll.listSearchIndexes(VECTOR_INDEX).toArray())[0] as SearchIndexInfo | undefined;
-}
-
-function vectorDefinition(dims: number) {
-  return {
-    fields: [
-      { type: 'vector', path: 'embedding', numDimensions: dims, similarity: 'cosine' },
-      { type: 'filter', path: 'app' },
-      { type: 'filter', path: 'kind' },
-    ],
   };
 }
 
@@ -133,64 +151,27 @@ export async function checkEmbedder(): Promise<number> {
 }
 
 /**
- * Create anything missing. Safe to call on every start: existing collections
- * and indexes are left alone, and a vector index whose length no longer
- * matches the model is updated in place.
+ * Create anything missing. Safe to call on every start: what exists is left
+ * alone, and a vector index whose length no longer matches the model is
+ * updated in place.
  */
 export async function ensureSchema(): Promise<void> {
   const d = await connect();
   const dims = await checkEmbedder();
-  const existing = new Set((await d.listCollections({}, { nameOnly: true }).toArray()).map((c) => c.name));
-
-  // Before variants, a name was unique per app on its own; that index would
-  // refuse a variant of an existing flow.
-  if (existing.has('flows') && await d.collection('flows').indexExists('app_1_slug_1')) {
-    await d.collection('flows').dropIndex('app_1_slug_1');
-  }
-
-  for (const [name, indexes] of Object.entries(INDEXES)) {
-    // A search index can only be created on a collection that exists.
-    if (!existing.has(name)) await d.createCollection(name);
-    for (const ix of indexes) {
-      await d.collection(name).createIndex(ix.key, ix.unique ? { unique: true } : {});
-    }
-  }
+  await d.ensureSchema(dims);
 
   // Flows saved before steps had ids get them, once — an edit or an extending flow names steps by id.
-  const flows = d.collection<Flow>('flows');
+  const { flows } = await collections();
   for await (const f of flows.find({ 'steps.0': { $exists: true }, 'steps.id': { $exists: false } }, { projection: { steps: 1 } })) {
     await flows.updateOne({ _id: f._id }, { $set: { steps: withIds(f.steps) } });
   }
-
-  for (const name of VECTOR_COLLECTIONS) {
-    const coll = d.collection(name);
-    const current = await vectorIndexInfo(coll);
-    const wanted = vectorDefinition(dims);
-    if (!current) {
-      await coll.createSearchIndex({ name: VECTOR_INDEX, type: 'vectorSearch', definition: wanted });
-    } else if (JSON.stringify(current.latestDefinition) !== JSON.stringify(wanted)) {
-      await coll.updateSearchIndex(VECTOR_INDEX, wanted);
-    }
-  }
-}
-
-export interface VectorIndexState {
-  collection: string;
-  status: string;
-  queryable: boolean;
 }
 
 export async function vectorIndexStates(): Promise<VectorIndexState[]> {
-  const d = await connect();
-  const out: VectorIndexState[] = [];
-  for (const name of VECTOR_COLLECTIONS) {
-    const ix = await vectorIndexInfo(d.collection(name));
-    out.push({ collection: name, status: ix?.status ?? 'MISSING', queryable: ix?.queryable === true });
-  }
-  return out;
+  return (await connect()).vectorIndexStates();
 }
 
-/** Wait until both vector indexes can be queried. A new index takes ~20s locally. */
+/** Wait until both vector indexes can be queried. A new MongoDB index takes ~20s locally; SQLite's are always ready. */
 export async function waitForVectorIndexes(timeoutMs = 120_000): Promise<VectorIndexState[]> {
   const deadline = Date.now() + timeoutMs;
   for (;;) {
@@ -204,33 +185,17 @@ export async function waitForVectorIndexes(timeoutMs = 120_000): Promise<VectorI
   }
 }
 
-/**
- * Nearest documents to `vector` within one app. `score` is cosine similarity
- * rescaled by MongoDB to 0–1, where 1 is identical.
- */
+/** Nearest flows or notes to `vector` within one app, `score` 0–1 where 1 is identical. Never with their embedding. */
 export async function vectorSearch<T extends Document>(
-  coll: Collection<T>,
+  collection: (typeof SCHEMA.vector)[number],
   app: string,
   vector: number[],
   opts: { limit?: number; kind?: string } = {},
 ): Promise<(T & { score: number })[]> {
-  const limit = opts.limit ?? 5;
-  const filter: Document = { app };
-  if (opts.kind) filter.kind = opts.kind;
-  return coll
-    .aggregate<T & { score: number }>([
-      {
-        $vectorSearch: {
-          index: VECTOR_INDEX,
-          path: 'embedding',
-          queryVector: vector,
-          numCandidates: Math.max(limit * 20, 100),
-          limit,
-          filter,
-        },
-      },
-      { $set: { score: { $meta: 'vectorSearchScore' } } },
-      { $project: { embedding: 0 } },
-    ])
-    .toArray();
+  return (await connect()).vectorSearch<T>(collection, app, vector, { limit: opts.limit ?? 5, kind: opts.kind });
+}
+
+/** Delete everything stored. Tests use it. */
+export async function dropAll(): Promise<void> {
+  await (await connect()).dropAll();
 }

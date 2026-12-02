@@ -7,12 +7,12 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 
-process.env.MONGODB_DB = 'understudy_test_variants';
+process.env.UNDERSTUDY_DB_NAME = 'understudy_test_variants';
 process.env.EMBED_URL = '';
 process.env.EMBED_MODEL = '';
 process.env.EMBED_KEY = '';
 
-const { connect, close, collections, ensureSchema } = await import('../src/store/db.js');
+const { dropAll, dbChoice, close, collections, ensureSchema } = await import('../src/store/db.js');
 const { saveFlow } = await import('../src/flows/save.js');
 const { replay } = await import('../src/core/replay.js');
 const { buildRecording, rebase } = await import('../src/core/recording.js');
@@ -26,10 +26,7 @@ let shop: FixtureApp;
 let preview: FixtureApp;
 const values = { 'SECRET.password': 'not-a-real-password' };
 
-async function wipe() {
-  const d = await connect();
-  for (const c of await d.listCollections({}, { nameOnly: true }).toArray()) await d.collection(c.name).drop();
-}
+const wipe = () => dropAll();
 before(async () => { shop = await startFixtureApp(); preview = await startFixtureApp(); await wipe(); });
 after(async () => { try { await wipe(); } finally { await close(); await shop.close(); await preview.close(); } });
 
@@ -85,13 +82,20 @@ test('pure: a variant against its main flow — a changed step, an added one, a 
     ['main\'s step 1 removed: click button "Yes"']);
 });
 
-test('the old one-flow-per-name index is replaced, so a variant can be saved', async () => {
-  const d = await connect();
-  await d.createCollection('flows');
-  await d.collection('flows').createIndex({ app: 1, slug: 1 }, { unique: true });
-  await ensureSchema();
-  assert.equal(await d.collection('flows').indexExists('app_1_slug_1'), false);
-  assert.equal(await d.collection('flows').indexExists('app_1_slug_1_variant_1'), true);
+test('the old one-flow-per-name index is replaced, so a variant can be saved', { skip: dbChoice().kind !== 'mongodb' && 'MongoDB only' }, async () => {
+  const { MongoClient } = await import('mongodb');
+  const { target, name } = dbChoice();
+  const mongo = new MongoClient(target);
+  try {
+    const d = mongo.db(name);
+    await d.createCollection('flows');
+    await d.collection('flows').createIndex({ app: 1, slug: 1 }, { unique: true });
+    await ensureSchema();
+    assert.equal(await d.collection('flows').indexExists('app_1_slug_1'), false);
+    assert.equal(await d.collection('flows').indexExists('app_1_slug_1_variant_1'), true);
+  } finally {
+    await mongo.close();
+  }
 });
 
 test('a variant is saved beside the main flow, never over it; recall and runs with the variant use it', { timeout: 120_000 }, async () => {

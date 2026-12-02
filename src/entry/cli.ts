@@ -52,7 +52,7 @@ USAGE
 
 COMMANDS
   config                where settings come from; set them, or point at an env file
-  doctor                check the MongoDB connection, vector search and embedder
+  doctor                check the database, vector search and embedder
   reembed               rebuild every vector with the model now configured, then
                         re-fit each app's recall cutoffs from its kept goals
   calibrate <app>       fit when recall calls a goal known, for this app and model
@@ -151,7 +151,10 @@ RECALL
 
 SETTINGS — from the environment, --env-file <path>, the file saved with
 "understudy config", or ./.env (first wins)
-  MONGODB_URI           local Community or your Atlas mongodb+srv:// string
+  UNDERSTUDY_DB         where memory is kept, as a URL: mongodb(+srv)://,
+                        postgres://, mysql://, mariadb://, sqlserver://,
+                        oracle://, or sqlite[:<path>] (the default, a file in
+                        ~/.understudy). MONGODB_URI still works.
   EMBED_URL, EMBED_MODEL, EMBED_KEY, EMBED_DIMS   optional embedding model
   UNDERSTUDY_<REF>      login values: a recording's SECRET.password reads
                         UNDERSTUDY_SECRET_PASSWORD (or pass --value)
@@ -208,13 +211,10 @@ function valuesFromFlags(flags: Flags): Record<string, string> {
 // --- apps --------------------------------------------------------------------
 
 /**
- * An app's base URL, remembered in MongoDB after first use so the app name
- * alone is enough next time. Without MONGODB_URI it simply uses --url.
+ * An app's base URL, remembered in the database after first use so the app
+ * name alone is enough next time.
  */
 async function resolveBaseUrl(slug: string, flag: string | undefined): Promise<string> {
-  if (!process.env.MONGODB_URI) {
-    return flag ?? fail(`no base URL for '${slug}'`, 'pass --url (or set MONGODB_URI so it is remembered)');
-  }
   const { apps } = await store.collections();
   if (flag) {
     await apps.updateOne(
@@ -231,14 +231,14 @@ async function resolveBaseUrl(slug: string, flag: string | undefined): Promise<s
 // --- doctor / reembed --------------------------------------------------------
 
 /**
- * Is everything connected? Connects to MongoDB, creates any missing
+ * Is everything connected? Connects to the database, creates any missing
  * collections and indexes, checks the embedding model with one real request,
  * and reports whether vector search is ready. Same against local and Atlas.
  */
 async function cmdDoctor() {
-  console.log(`MongoDB    ${store.describeUri()}  (database: ${process.env.MONGODB_DB ?? 'understudy'})`);
+  console.log(`database   ${store.describeChoice()}`);
   const db = await store.connect();
-  console.log(`server     ${(await db.admin().serverInfo()).version}`);
+  console.log(`server     ${await db.serverInfo()}`);
   await store.ensureSchema();
   console.log('schema     collections and indexes present');
 
@@ -366,7 +366,7 @@ async function cmdConfig(positional: string[], flags: Flags) {
 
   if (sub === 'set') {
     if (!pairs.length || pairs.some((p) => !/^[A-Za-z_][A-Za-z0-9_]*=/.test(p))) {
-      fail('config set needs KEY=value pairs', 'understudy config set MONGODB_URI="mongodb+srv://…" EMBED_KEY=…');
+      fail('config set needs KEY=value pairs', 'understudy config set UNDERSTUDY_DB="mongodb+srv://…" EMBED_KEY=…');
     }
     const values = Object.fromEntries(pairs.map((p) => [p.slice(0, p.indexOf('=')), p.slice(p.indexOf('=') + 1)]));
     const file = await writeEnvValues(values).catch((e: Error) => fail(e.message));
@@ -381,12 +381,13 @@ async function cmdConfig(positional: string[], flags: Flags) {
   console.log(`config file   ${join(HOME, 'config.json')}${existsSync(join(HOME, 'config.json')) ? '' : ' (none yet)'}`);
   console.log(`env file      ${cfg.envFile ?? 'none saved — use --env-file <path> or `config set`'}`);
   console.log(`read now      ${loadedFrom.length ? loadedFrom.join(', ') : 'no env files (only the environment)'}`);
-  console.log(`MONGODB_URI   ${process.env.MONGODB_URI ? store.describeUri() : 'not set'}`);
+  const db = (() => { try { const c = store.dbChoice(); return `${store.describeChoice(c)}  (from ${c.from})`; } catch (e) { return (e as Error).message; } })();
+  console.log(`database      ${db}`);
   const defaulted = !process.env.EMBED_URL && !process.env.EMBED_MODEL && process.env.EMBED_KEY;
   console.log(`EMBED_URL     ${process.env.EMBED_URL || (defaulted ? 'not set — Voyage, the default' : 'not set (goals match flow names, not meaning)')}`);
   console.log(`EMBED_MODEL   ${process.env.EMBED_MODEL || (defaulted ? 'not set — voyage-4-lite, the default' : 'not set')}`);
   console.log(`EMBED_KEY     ${shown('EMBED_KEY')}`);
-  const logins = Object.keys(process.env).filter((k) => k.startsWith('UNDERSTUDY_') && !['UNDERSTUDY_HOME'].includes(k) && !k.endsWith('_DIR'));
+  const logins = Object.keys(process.env).filter((k) => k.startsWith('UNDERSTUDY_') && !['UNDERSTUDY_HOME', 'UNDERSTUDY_DB', 'UNDERSTUDY_DB_NAME', 'UNDERSTUDY_TIMEOUT_MS', 'UNDERSTUDY_NO_INSTALL', 'UNDERSTUDY_HEADLESS'].includes(k) && !k.endsWith('_DIR'));
   console.log(`login values  ${logins.length ? logins.join(', ') : 'none (a recording\'s SECRET.password reads UNDERSTUDY_SECRET_PASSWORD)'}`);
 }
 

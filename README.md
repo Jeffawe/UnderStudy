@@ -36,14 +36,13 @@ marked destructive and only runs when you allow it.
 
 ## Set up
 
-You need **Node 22+** and a **MongoDB** with vector search: a free
-[Atlas](https://www.mongodb.com/atlas) cluster, or MongoDB Community with
-`mongot`.
+You need **Node 22.13+**. Memory is kept in a SQLite file in `~/.understudy`
+unless you choose another database, so there is nothing else to install.
 
 ```bash
 npm install -g @jeffawe/understudy
 npx playwright install --only-shell chromium
-understudy config set MONGODB_URI="mongodb+srv://…" EMBED_KEY="…"
+understudy config set EMBED_KEY="…"   # optional
 ```
 
 Settings are written to `~/.understudy/understudy.env`, which only you can
@@ -51,13 +50,57 @@ read. Already keep them in a file? Use `understudy config --env-file <path>`.
 
 | Setting | What it's for |
 | --- | --- |
-| `MONGODB_URI` | your Atlas or local MongoDB |
+| `UNDERSTUDY_DB` | optional: where memory is kept. Not set: a SQLite file. See [Choosing a database](#choosing-a-database). |
 | `EMBED_KEY` | optional: a [Voyage](https://www.voyageai.com) key, to match goals by meaning rather than by flow name |
 | `UNDERSTUDY_<NAME>` | login values, e.g. `UNDERSTUDY_SECRET_PASSWORD` for `SECRET.password`. Not set? The terminal asks for it. |
 
 Another embedding model works too: set `EMBED_URL`, `EMBED_MODEL` and
 `EMBED_DIMS` for any OpenAI-style `/v1/embeddings` endpoint (OpenAI, Ollama…),
 then run `understudy calibrate <app> --template` to fit matching to it.
+
+### Choosing a database
+
+Understudy keeps flows, notes and findings in **SQLite** unless you say
+otherwise: a file at `~/.understudy/understudy.db`, nothing to set up. To use
+another database, set `UNDERSTUDY_DB` to its connection URL. The user name and
+password go in the URL:
+
+```bash
+understudy config set UNDERSTUDY_DB="mongodb+srv://me:PASSWORD@cluster0.abcde.mongodb.net"
+understudy doctor    # connects, creates its tables or collections, and says what it found
+```
+
+| Database | `UNDERSTUDY_DB` |
+| --- | --- |
+| SQLite (default) | not set, or `sqlite:~/somewhere/understudy.db` for another file |
+| MongoDB / [Atlas](https://www.mongodb.com/atlas) | `mongodb+srv://user:password@cluster…` or `mongodb://user:password@host:27017` |
+| Postgres (also Neon, Supabase, CockroachDB, RDS…) | `postgres://user:password@host:5432/database` |
+| MySQL (also PlanetScale, TiDB…) | `mysql://user:password@host:3306/database` |
+| MariaDB | `mariadb://user:password@host:3306/database` |
+| SQL Server / Azure SQL | `sqlserver://user:password@host:1433/database` |
+| Oracle | `oracle://user:password@host:1521/service` |
+
+- **The password stays on your machine.** `config set` writes it to
+  `~/.understudy/understudy.env`, which only you can read. `understudy config`
+  shows the database without the password. Using Understudy from an agent? You
+  can put `UNDERSTUDY_DB` in the `env` block of its MCP config instead.
+- **A password with `@ : / ? #` or `%` in it** must be URL-encoded (`@` is
+  `%40`): `node -p 'encodeURIComponent("my@pass")'`.
+- **Drivers install themselves.** SQLite and MongoDB come with Understudy. The
+  first time you use Postgres, MySQL/MariaDB, SQL Server or Oracle, Understudy
+  installs its driver into `~/.understudy/drivers` (about a second, once). Set
+  `UNDERSTUDY_NO_INSTALL=1` to install it yourself instead
+  (`npm install -g pg`, `mysql2`, `mssql` or `oracledb`).
+- **It can share a database.** In a SQL database its tables are named
+  `understudy_flows`, `understudy_runs`, and so on. In MongoDB it uses a
+  database called `understudy`. `UNDERSTUDY_DB_NAME` changes that name.
+- **Searching by meaning** (with `EMBED_KEY` set) works on every database.
+  MongoDB uses Atlas Vector Search; the others compare your app's flows
+  directly, which is quick for the few hundred flows an app has.
+- **Switching database starts with an empty memory**: nothing is copied
+  across. `MONGODB_URI` from older versions still works.
+- Connecting to a local MySQL 8 without TLS? Add `?allowPublicKeyRetrieval=true`.
+  A local SQL Server with its own certificate? Add `?trustServerCertificate=true`.
 
 No Chrome? `understudy record myapp --new-browser --url https://your-app.example`
 records in a browser Understudy opens (run `npx playwright install chromium`
@@ -105,7 +148,7 @@ Understudy has no server, no account and no telemetry.
 
 - **Recordings** stay in `~/.understudy`; the extension sends only to
   Understudy on `127.0.0.1`.
-- **Flows, notes and findings** go to your MongoDB.
+- **Flows, notes and findings** go to your database (the SQLite file, unless you chose another).
 - **Your embedding model** sees only short search texts (flow names, goals),
   never steps, typed values or cookies.
 - **Passwords** are never stored.

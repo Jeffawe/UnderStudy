@@ -10,12 +10,12 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 
-process.env.MONGODB_DB = 'understudy_test_e2e';
+process.env.UNDERSTUDY_DB_NAME = 'understudy_test_e2e';
 process.env.EMBED_URL = '';
 process.env.EMBED_MODEL = '';
 process.env.EMBED_KEY = ''; // otherwise a key alone would mean Voyage
 
-const { connect, close, collections } = await import('../src/store/db.js');
+const { dropAll, close, collections } = await import('../src/store/db.js');
 const { saveFlow, recordingFrom } = await import('../src/flows/save.js');
 const { recordRun } = await import('../src/flows/runs.js');
 const { replay } = await import('../src/core/replay.js');
@@ -25,10 +25,7 @@ import { startFixtureApp, type FixtureApp } from './fixture-app.js';
 let shop: FixtureApp;
 const values = { 'SECRET.password': 'not-a-real-password' };
 
-async function wipe() {
-  const d = await connect();
-  for (const c of await d.listCollections({}, { nameOnly: true }).toArray()) await d.collection(c.name).drop();
-}
+const wipe = () => dropAll();
 
 before(async () => {
   shop = await startFixtureApp();

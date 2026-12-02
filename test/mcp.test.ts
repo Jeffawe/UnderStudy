@@ -24,7 +24,7 @@ before(async () => {
     command: process.execPath,
     args: ['--import', 'tsx', 'src/entry/mcp.ts'],
     env: {
-      ...process.env, MONGODB_DB: DB, EMBED_URL: '', EMBED_MODEL: '', EMBED_KEY: '',
+      ...process.env, UNDERSTUDY_DB_NAME: DB, EMBED_URL: '', EMBED_MODEL: '', EMBED_KEY: '',
       UNDERSTUDY_RECORDINGS_DIR: recordings,
       UNDERSTUDY_HOME: home, // anything it writes to an env file goes here, not your real one
       // A login value from settings, the way a user would set it — never through the chat.
@@ -40,10 +40,9 @@ after(async () => {
   await shop.close();
   await rm(recordings, { recursive: true, force: true });
   await rm(home, { recursive: true, force: true });
-  process.env.MONGODB_DB = DB;
-  const { connect, close } = await import('../src/store/db.js');
-  const d = await connect();
-  for (const c of await d.listCollections({}, { nameOnly: true }).toArray()) await d.collection(c.name).drop();
+  process.env.UNDERSTUDY_DB_NAME = DB;
+  const { dropAll, close } = await import('../src/store/db.js');
+  await dropAll();
   await close();
   await client.close();
 });

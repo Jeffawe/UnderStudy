@@ -8,7 +8,7 @@
  */
 
 import { createHash } from 'node:crypto';
-import type { Collection } from 'mongodb';
+import type { Collection } from '../store/adapter.js';
 import type { ReplayResult } from '../core/replay.js';
 import type { Finding } from '../store/types.js';
 

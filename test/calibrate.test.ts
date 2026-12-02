@@ -8,7 +8,7 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 
-process.env.MONGODB_DB = 'understudy_calibrate_test';
+process.env.UNDERSTUDY_DB_NAME = 'understudy_calibrate_test';
 process.env.EMBED_KEY = '';
 process.env.EMBED_MODEL = 'fake-model';
 delete process.env.EMBED_DIMS;
@@ -16,7 +16,7 @@ const DIMS = 1024;
 
 import { startFakeEmbedder, type FakeEmbedder } from './fake-embedder.js';
 import type { Flow } from '../src/store/types.js';
-const { connect, close, collections, ensureSchema, waitForVectorIndexes } = await import('../src/store/db.js');
+const { dropAll, close, collections, ensureSchema, waitForVectorIndexes } = await import('../src/store/db.js');
 const { calibrate, recalibrateAll, fit, score } = await import('../src/memory/calibrate.js');
 const { recall, MEANING } = await import('../src/memory/recall.js');
 type Sample = import('../src/memory/calibrate.js').Sample;
@@ -84,8 +84,7 @@ let fake: FakeEmbedder;
 before(async () => {
   fake = await startFakeEmbedder(DIMS, { vectorFor: (t) => VECTORS[t] });
   process.env.EMBED_URL = fake.url;
-  const d = await connect();
-  for (const c of await d.listCollections({}, { nameOnly: true }).toArray()) await d.collection(c.name).drop();
+  await dropAll();
   await ensureSchema();
   await waitForVectorIndexes();
   const now = new Date();
@@ -100,8 +99,7 @@ before(async () => {
 });
 
 after(async () => {
-  const d = await connect();
-  for (const c of await d.listCollections({}, { nameOnly: true }).toArray()) await d.collection(c.name).drop();
+  await dropAll();
   await close();
   await fake.close();
 });

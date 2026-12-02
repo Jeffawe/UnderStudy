@@ -8,12 +8,12 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 
-process.env.MONGODB_DB = 'understudy_test_edit';
+process.env.UNDERSTUDY_DB_NAME = 'understudy_test_edit';
 process.env.EMBED_URL = '';
 process.env.EMBED_MODEL = '';
 process.env.EMBED_KEY = '';
 
-const { connect, close, collections } = await import('../src/store/db.js');
+const { dropAll, close, collections } = await import('../src/store/db.js');
 const { saveFlow, editFlow, proveFlow, proveAndSave, recordingFrom } = await import('../src/flows/save.js');
 const { replay } = await import('../src/core/replay.js');
 const { buildRecording } = await import('../src/core/recording.js');
@@ -28,10 +28,7 @@ import { startFixtureApp, type FixtureApp } from './fixture-app.js';
 
 let shop: FixtureApp;
 
-async function wipe() {
-  const d = await connect();
-  for (const c of await d.listCollections({}, { nameOnly: true }).toArray()) await d.collection(c.name).drop();
-}
+const wipe = () => dropAll();
 before(async () => { shop = await startFixtureApp(); await wipe(); });
 after(async () => { try { await wipe(); } finally { await close(); await shop.close(); } });
 

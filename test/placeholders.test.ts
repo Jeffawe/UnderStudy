@@ -8,21 +8,18 @@ import { join } from 'node:path';
 
 const home = await mkdtemp(join(tmpdir(), 'understudy-home-'));
 process.env.UNDERSTUDY_HOME = home;
-process.env.MONGODB_DB = 'understudy_test_placeholders';
+process.env.UNDERSTUDY_DB_NAME = 'understudy_test_placeholders';
 process.env.EMBED_URL = '';
 process.env.EMBED_MODEL = '';
 process.env.EMBED_KEY = '';
 for (const k of Object.keys(process.env)) if (/^UNDERSTUDY_.*USER_EMAIL/.test(k)) delete process.env[k];
 
-const { connect, close, collections } = await import('../src/store/db.js');
+const { dropAll, close, collections } = await import('../src/store/db.js');
 const { setPlaceholders, applyPlaceholders, isEmailStep } = await import('../src/memory/placeholders.js');
 const { valuesFromEnv } = await import('../src/store/settings.js');
 import type { Flow, Step } from '../src/store/types.js';
 
-async function wipe() {
-  const d = await connect();
-  for (const c of await d.listCollections({}, { nameOnly: true }).toArray()) await d.collection(c.name).drop();
-}
+const wipe = () => dropAll();
 before(wipe);
 after(async () => {
   try { await wipe(); } finally { await close(); await rm(home, { recursive: true, force: true }); }

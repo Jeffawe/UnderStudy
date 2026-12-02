@@ -6,12 +6,12 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 
-process.env.MONGODB_DB = 'understudy_test_session';
+process.env.UNDERSTUDY_DB_NAME = 'understudy_test_session';
 process.env.EMBED_URL = '';
 process.env.EMBED_MODEL = '';
 process.env.EMBED_KEY = '';
 
-const { connect, close, collections } = await import('../src/store/db.js');
+const { dropAll, close, collections } = await import('../src/store/db.js');
 const { startSession, step, look, saveSession, closeSession, closeAllSessions, suggest } = await import('../src/flows/session.js');
 const { parseOutline, diffOutline } = await import('../src/core/outline.js');
 const { recall } = await import('../src/memory/recall.js');
@@ -20,10 +20,7 @@ import { startFixtureApp, type FixtureApp } from './fixture-app.js';
 let shop: FixtureApp;
 const values = { 'SECRET.password': 'not-a-real-password' };
 
-async function wipe() {
-  const d = await connect();
-  for (const c of await d.listCollections({}, { nameOnly: true }).toArray()) await d.collection(c.name).drop();
-}
+const wipe = () => dropAll();
 before(async () => { shop = await startFixtureApp(); await wipe(); });
 after(async () => { try { await closeAllSessions(); await wipe(); } finally { await close(); await shop.close(); } });
 

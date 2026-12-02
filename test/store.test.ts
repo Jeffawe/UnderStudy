@@ -15,7 +15,7 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 
-process.env.MONGODB_DB = 'understudy_test';
+process.env.UNDERSTUDY_DB_NAME = 'understudy_test';
 // Start with no embedding model, whatever .env says: these tests supply vectors by hand.
 process.env.EMBED_URL = '';
 process.env.EMBED_MODEL = '';
@@ -23,7 +23,7 @@ process.env.EMBED_KEY = ''; // otherwise a key alone would mean Voyage
 delete process.env.EMBED_DIMS;
 const EMBED_DIMS = 1024;
 
-const { connect, close, collections, ensureSchema, waitForVectorIndexes, vectorSearch } =
+const { dropAll, close, collections, ensureSchema, waitForVectorIndexes, vectorSearch } =
   await import('../src/store/db.js');
 const { reembed } = await import('../src/store/reembed.js');
 import type { Flow } from '../src/store/types.js';
@@ -53,12 +53,7 @@ function flow(app: string, slug: string, kind: Flow['kind'], embedding: number[]
  * Atlas user with the ordinary read/write role may not drop a database, and
  * the tests shouldn't need more than the app itself does.
  */
-async function wipe() {
-  const d = await connect();
-  for (const c of await d.listCollections({}, { nameOnly: true }).toArray()) {
-    await d.collection(c.name).drop();
-  }
-}
+const wipe = () => dropAll();
 
 before(async () => {
   await wipe();
@@ -106,7 +101,7 @@ async function searchUntil<T>(run: () => Promise<T[]>, want: number): Promise<T[
 
 test('ranks by meaning, nearest first', async () => {
   const { flows } = await collections();
-  const rows = await searchUntil(() => vectorSearch(flows, 'shop', vec(0, 1, 0.05)), 3);
+  const rows = await searchUntil(() => vectorSearch<Flow>('flows', 'shop', vec(0, 1, 0.05)), 3);
   assert.deepEqual(rows.map((r) => r.slug), ['log-in', 'sign-in-as-admin', 'checkout']);
   assert.ok(rows[0]!.score > rows[2]!.score);
   assert.equal('embedding' in rows[0]!, false, 'embeddings are not sent back');
@@ -114,13 +109,13 @@ test('ranks by meaning, nearest first', async () => {
 
 test('never crosses apps', async () => {
   const { flows } = await collections();
-  const rows = await searchUntil(() => vectorSearch(flows, 'blog', vec(0)), 1);
+  const rows = await searchUntil(() => vectorSearch<Flow>('flows', 'blog', vec(0)), 1);
   assert.deepEqual(rows.map((r) => `${r.app}/${r.slug}`), ['blog/log-in']);
 });
 
 test('filters by kind', async () => {
   const { flows } = await collections();
-  const rows = await searchUntil(() => vectorSearch(flows, 'shop', vec(0), { kind: 'recording' }), 1);
+  const rows = await searchUntil(() => vectorSearch<Flow>('flows', 'shop', vec(0), { kind: 'recording' }), 1);
   assert.deepEqual(rows.map((r) => r.slug), ['checkout']);
 });
 

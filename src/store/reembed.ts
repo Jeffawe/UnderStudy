@@ -7,7 +7,7 @@
  * handful of requests.
  */
 
-import type { Collection } from 'mongodb';
+import type { Collection } from './adapter.js';
 import { collections, ensureSchema } from './db.js';
 import { embed, embedderConfig } from './embed.js';
 

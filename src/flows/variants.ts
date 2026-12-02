@@ -18,7 +18,7 @@
  * copy of one would compete with the real one in every plan.
  */
 
-import type { Filter } from 'mongodb';
+import type { Filter } from '../store/adapter.js';
 import { collections } from '../store/db.js';
 import type { Flow, Run, Step } from '../store/types.js';
 
