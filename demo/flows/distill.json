@@ -1,0 +1,18 @@
+{
+  "intent": "buy the stoneware mug and return it",
+  "preconditions": ["not authenticated"],
+  "outcome": "the mug is ordered and a return is requested",
+  "establishes": ["has-order"],
+  "segments": [
+    { "slug": "log-in", "title": "Log in", "intent": "log in to the store", "stepRange": [0, 5],
+      "preconditions": ["not authenticated"], "outcome": "signed in, on the home page" },
+    { "slug": "find-the-stoneware-mug", "title": "Find the stoneware mug", "intent": "find the stoneware mug in the shop", "stepRange": [5, 8],
+      "preconditions": ["authenticated"], "outcome": "on the stoneware mug's page" },
+    { "slug": "add-to-cart", "title": "Add the stoneware mug to the cart", "intent": "add the stoneware mug to the cart", "stepRange": [8, 10],
+      "preconditions": ["authenticated"], "outcome": "the mug is in the cart", "establishes": ["cart-has-item"] },
+    { "slug": "check-out", "title": "Check out", "intent": "check out and place the order", "stepRange": [10, 16],
+      "preconditions": ["authenticated"], "outcome": "an order is placed", "requires": ["cart-has-item"], "establishes": ["has-order"] },
+    { "slug": "request-a-return", "title": "Request a return", "intent": "request a return for an order", "stepRange": [16, 18],
+      "preconditions": ["authenticated"], "outcome": "a return is requested", "requires": ["has-order"] }
+  ]
+}
