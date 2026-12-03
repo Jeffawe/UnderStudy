@@ -146,13 +146,16 @@ function cypressResponseCheck(c: ResponseCheck, name: string): string[] {
   return checks.length ? [`cy.wait(${quote('@' + name)}).then(({ response }) => { ${checks.join(' ')} });`] : [`cy.wait(${quote('@' + name)});`];
 }
 
+/** A step's name as source: one read from a regex (`{ name: /^Cart/ }`) stays a regex, or it would match nothing. */
+const nameOf = (s: Step) => (s.hints?.nameRegex ? `/${s.name ?? ''}/${String(s.hints.nameFlags ?? '')}` : quote(s.name ?? ''));
+
 /** Best locator first — the same order replay tries, so the code fails where replay would. */
 function playwrightLocator(s: Step, warn: (w: string) => void): string {
   const scope = s.frameHint ? `page.frameLocator(${quote(`[id$="${s.frameHint}"]`)})` : 'page';
-  if (s.role && s.name) return `${scope}.getByRole(${quote(s.role)}, { name: ${quote(s.name)}${s.exact ? ', exact: true' : ''} })`;
+  if (s.role && s.name) return `${scope}.getByRole(${quote(s.role)}, { name: ${nameOf(s)}${s.exact ? ', exact: true' : ''} })`;
   // Not getByTestId: it only looks at data-testid unless the project reconfigures it.
   if (s.testId) return `${scope}.locator(${quote(`[${s.testIdAttr ?? 'data-testid'}="${s.testId}"]`)})`;
-  if (s.name) return `${scope}.${NAME_LOOKUP[String(s.hints?.by)] ?? 'getByText'}(${quote(s.name)}${s.exact ? ', { exact: true }' : ''})`;
+  if (s.name) return `${scope}.${NAME_LOOKUP[String(s.hints?.by)] ?? 'getByText'}(${nameOf(s)}${s.exact ? ', { exact: true }' : ''})`;
   if (s.css) {
     warn(`"${describe(s)}" is addressed only by CSS — it breaks on any markup change`);
     return `${scope}.locator(${quote(s.css)})`;
@@ -166,9 +169,9 @@ function cypressLocator(s: Step, warn: (w: string) => void): string {
   if (s.role && s.name) {
     // Cypress has no role engine: a real loss of precision, so say so.
     warn(`"${describe(s)}" used role + name, which Cypress can't express; emitted as a text match`);
-    return `cy.contains(${quote(s.name)})`;
+    return `cy.contains(${nameOf(s)})`;
   }
-  if (s.name) return `cy.contains(${quote(s.name)})`;
+  if (s.name) return `cy.contains(${nameOf(s)})`;
   if (s.css) return `cy.get(${quote(s.css)})`;
   warn(`"${describe(s)}" has no usable locator; emitted as a TODO`);
   return `cy.get('TODO')`;
@@ -183,8 +186,8 @@ export function emitFlow(flow: Flow, framework: Framework = 'playwright-ts'): Em
   if (flow.requiresSession) warnings.push('this flow starts signed in; the generated test starts signed out — add a login first');
 
   const lines: string[] = [];
-  /** Where the last action's code starts: a response wait is set up just before it. */
-  let lastActionAt = -1;
+  /** Where each action's code starts: a response wait is set up just before the one it answers. */
+  const actionsAt: number[] = [];
   for (const [i, s] of flow.steps.entries()) {
     if (s.action === 'snapshot') continue;
     const startsAt = lines.length;
@@ -247,15 +250,17 @@ export function emitFlow(flow: Flow, framework: Framework = 'playwright-ts'): Em
         // Set up BEFORE the action that triggers it, or a fast answer is missed.
         const name = `response${i}`;
         const setup = pw ? `const ${name} = page.waitForResponse(${responsePredicate(check)});` : cypressIntercept(check, name);
-        const at = lastActionAt >= 0 ? lastActionAt : lines.length;
+        const back = typeof s.hints?.fromActionsBack === 'number' ? s.hints.fromActionsBack : 1;
+        const k = actionsAt.length ? Math.max(0, actionsAt.length - back) : -1;
+        const at = k >= 0 ? actionsAt[k]! : lines.length;
         lines.splice(at, 0, setup);
-        if (lastActionAt >= 0) lastActionAt++;
+        for (let j = Math.max(k, 0); j < actionsAt.length; j++) actionsAt[j]!++;
         lines.push(...(pw ? playwrightResponseCheck(check, name) : cypressResponseCheck(check, name)));
         break;
       }
       default: lines.push(pw ? `await ${loc}.click(${force});` : `${loc}.click(${force});`);
     }
-    if (!['wait_url', 'wait_text', 'wait_response', 'assert', 'human'].includes(s.action)) lastActionAt = startsAt;
+    if (!['wait_url', 'wait_text', 'wait_response', 'assert', 'human'].includes(s.action)) actionsAt.push(startsAt);
   }
 
   const refs = [...required];

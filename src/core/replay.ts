@@ -42,6 +42,11 @@ export interface StepOutcome {
   outline?: Control[];
   /** Page fingerprint AFTER the step. Concatenated into sigSequence. */
   sig?: string;
+  /**
+   * Pages the step went through on its way to `sig` (`/offer`, then on to
+   * `/checkout` by itself): addresses only, as nothing settled on them.
+   */
+  passedThrough?: string[];
   durationMs: number;
   /** How many elements the locator matched. 1 is healthy; >1 is ambiguous. */
   matched?: number;
@@ -536,6 +541,21 @@ export function urlGlob(glob: string): RegExp {
 
 /** Steps that only look, so a response wait still counts what came before them. */
 const WAITS = new Set(['wait_url', 'wait_text', 'wait_response', 'assert', 'snapshot']);
+/** The least a `wait_url` step waits for, unless it says otherwise. */
+const WAIT_URL_MS = 30_000;
+
+/**
+ * The routes a step went through between where it started and where it
+ * settled: neither end, no repeats. Pure; exported for tests.
+ */
+export function passedThrough(from: string, navigated: string[], landed: string): string[] {
+  const out: string[] = [];
+  for (const url of navigated) {
+    const p = urlPattern(url);
+    if (p !== urlPattern(from) && p !== landed && out.at(-1) !== p) out.push(p);
+  }
+  return out;
+}
 
 /** A substring of the address, a glob over it, or a regex. */
 function urlMatches(check: Pick<ResponseCheck, 'url' | 'regexFlags'>, href: string): boolean {
@@ -806,6 +826,10 @@ export class Stepper {
   currentStep = -1;
   /** The last step that did something, so a wait only counts what came after it. */
   lastActionSeq = -1;
+  /** Every step that did something, in order: a wait set up before several of them counts from the first. */
+  actionSeqs: number[] = [];
+  /** Main-frame addresses the current step navigated to, in order. */
+  private navigated: string[] = [];
   /** Route of the page we are on, so a lesson can be scoped to one page. */
   lastPattern: string | undefined;
   private readonly maxAttempts: number;
@@ -816,6 +840,9 @@ export class Stepper {
    */
   constructor(lease: BrowserLease, private readonly opts: ReplayOptions = {}, events: RawEvent[] = [], keepBody?: (url: string) => boolean) {
     this.page = lease.page;
+    lease.page.on('framenavigated', (frame) => {
+      if (frame === lease.page.mainFrame()) this.navigated.push(frame.url());
+    });
     this.maxAttempts = Math.max(1, opts.budget?.stepAttempts ?? 1);
     const captureBodies = opts.captureBodies ?? true;
     // `currentStep` is what turns a pile of console noise into evidence: it is
@@ -889,12 +916,19 @@ export class Stepper {
     // A step may say it needs longer than the rest (`hints.timeoutMs`): the
     // login that takes 15 s to become usable, without slowing every other step.
     const own = event.hints?.timeoutMs;
-    const timeoutMs = typeof own === 'number' && own > 0 ? own : this.opts.timeoutMs ?? 10_000;
+    const base = this.opts.timeoutMs ?? 10_000;
+    // A URL wait ends the moment the address matches, so a longer cap costs
+    // nothing when it works — and a dev server's redirect often takes over 10 s.
+    const timeoutMs = typeof own === 'number' && own > 0 ? own : event.action === 'wait_url' ? Math.max(base, WAIT_URL_MS) : base;
     this.currentStep = event.seq;
     /** Set the instant an action goes out, so a retry cannot double-submit. */
     let dispatched = false;
-    if (!WAITS.has(event.action)) this.lastActionSeq = event.seq;
+    if (!WAITS.has(event.action)) {
+      this.lastActionSeq = event.seq;
+      if (this.actionSeqs.at(-1) !== event.seq) this.actionSeqs.push(event.seq); // a retry is the same action
+    }
     const here = page.url();
+    this.navigated = [];
     const outcome: StepOutcome = {
       seq: event.seq, action: event.action, ok: false, durationMs: 0,
       ...(/^https?:\/\//.test(here) ? { at: here } : {}),
@@ -1003,7 +1037,10 @@ export class Stepper {
           // the last step that did something, then waits for more.
           const check = responseCheckOf(event.value, event.hints);
           if (!check) throw new Error('wait_response has no address to wait for');
-          await responses.wait(check, this.lastActionSeq, timeoutMs);
+          // Set up before several actions (`fromActionsBack`), it counts answers to the first of them.
+          const back = typeof event.hints?.fromActionsBack === 'number' ? event.hints.fromActionsBack : 1;
+          const since = back > 1 ? this.actionSeqs.at(-back) ?? this.actionSeqs[0] ?? -1 : this.lastActionSeq;
+          await responses.wait(check, since, timeoutMs);
           outcome.ok = true;
         } else if (event.action === 'human') {
           // A PERSON'S STEP. Nothing here may try it: it exists because the run
@@ -1319,6 +1356,10 @@ export class Stepper {
         const tree = await waitForAriaStable(page, 1500);
         const sig = await computeSig(page, tree || undefined);
         outcome.sig = sig.sig;
+        // A page the step only passed through — an upsell that redirects on by
+        // itself — is part of the path. Without it, drift can't see it appear.
+        const passed = passedThrough(here, this.navigated, sig.urlPattern);
+        if (passed.length) outcome.passedThrough = passed;
         if (tree) outcome.outline = parseOutline(tree).slice(0, OUTLINE_MAX);
         this.lastPattern = sig.urlPattern;
 
@@ -1328,8 +1369,10 @@ export class Stepper {
         // dedupe just below would additionally SWALLOW the recording's real first
         // sig whenever it equals the prelude's last, silently, which is exactly
         // the off-by-one the comment above is about.
-        if (!ctx.prelude && sigSequence[sigSequence.length - 1] !== sig.sig) {
-          sigSequence.push(sig.sig);
+        if (!ctx.prelude) {
+          // Never first: `sigSequence[0]` is where the flow starts.
+          if (sigSequence.length) for (const p of passed) if (sigSequence.at(-1) !== `${p}#passed`) sigSequence.push(`${p}#passed`);
+          if (sigSequence[sigSequence.length - 1] !== sig.sig) sigSequence.push(sig.sig);
         }
 
         // AM I WHERE I EXPECTED TO BE?

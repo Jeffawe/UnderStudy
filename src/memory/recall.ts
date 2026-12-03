@@ -287,14 +287,22 @@ const toMatch = (f: Flow & { score?: number }, score: number): FlowMatch => ({
 
 /** Scores this close are a tie. */
 const TIE = 0.005;
+/**
+ * How much better an unproven flow must match to rank above a proven one.
+ * Only breaking exact ties let a never-proven flow top the list on a sliver
+ * of score — the one recall then calls "known".
+ */
+const UNPROVEN = 0.05;
 
 /**
- * Highest score first; on a tie, a proven flow ahead of an unproven one, then
- * one a person recorded ahead of one an agent made — a person's recording is
- * the better word on how the app is meant to be used.
+ * Highest score first, an unproven flow counted UNPROVEN lower; on a tie, a
+ * proven flow ahead of an unproven one, then one a person recorded ahead of
+ * one an agent made — a person's recording is the better word on how the app
+ * is meant to be used.
  */
 export function rank(matches: FlowMatch[]): FlowMatch[] {
-  return [...matches].sort((a, b) => (Math.abs(a.score - b.score) <= TIE ? Number(b.proven) - Number(a.proven) || Number(b.madeBy === 'user') - Number(a.madeBy === 'user') || b.score - a.score : b.score - a.score));
+  const score = (m: FlowMatch) => m.score - (m.proven ? 0 : UNPROVEN);
+  return [...matches].sort((a, b) => (Math.abs(score(a) - score(b)) <= TIE ? Number(b.proven) - Number(a.proven) || Number(b.madeBy === 'user') - Number(a.madeBy === 'user') || b.score - a.score : score(b) - score(a)));
 }
 
 /** `3 days ago`, `5 hours ago` — for a person reading `why`. */

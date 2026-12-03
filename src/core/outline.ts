@@ -46,14 +46,29 @@ export const OUTLINE_MAX = 150;
 
 const unquote = (s: string) => (s.startsWith('"') ? s.slice(1, -1).replace(/\\(.)/g, '$1') : s.slice(1, -1).replace(/''/g, "'"));
 
+/** `"Saved: yes"` → `Saved: yes`: a YAML value may come quoted. */
+const plainValue = (s: string) => (/^(".*"|'.*')$/.test(s) ? unquote(s) : s);
+
+/**
+ * Playwright writes the snapshot as YAML, so a line whose text holds ": " is
+ * one single-quoted scalar: `- 'option "Normal: 98.6 - 100.4 F" [selected]'`,
+ * or `- 'group "Q: pick one"':` when it has children. Unwrapped here, or every
+ * control with a colon in its name would vanish from outlines and diffs.
+ */
+function unwrapYaml(line: string): string {
+  const m = line.match(/^(\s*)- '((?:[^']|'')*)'(:?)(.*)$/);
+  return m ? `${m[1]}- ${m[2]!.replace(/''/g, "'")}${m[3]}${m[4]}` : line;
+}
+
 /** Pure: Playwright's aria snapshot as controls. Exported for tests. */
 export function parseOutline(snapshot: string): Control[] {
   const out: Control[] = [];
   const stack: { indent: number; role: string; name?: string; control?: Control }[] = [];
-  for (const line of snapshot.split('\n')) {
+  for (const line of snapshot.split('\n').map(unwrapYaml)) {
     const m = line.match(/^(\s*)- ([a-z]+)(?: ("(?:[^"\\]|\\.)*"|'(?:[^']|'')*'))?((?: \[[^\]]*\])*)(?::\s*(.*))?$/);
     if (!m) continue;
-    const [, pad = '', role = '', rawName, flags = '', after] = m;
+    const [, pad = '', role = '', rawName, flags = ''] = m;
+    const after = m[5] === undefined ? undefined : plainValue(m[5].trim());
     const indent = pad.length;
     while (stack.length && stack.at(-1)!.indent >= indent) stack.pop();
     const name = rawName ? unquote(rawName) : undefined;

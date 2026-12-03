@@ -75,17 +75,26 @@ export async function changesSince(app: string, sig: string, outline: Control[])
  * The flow's pages that have been seen looking different from what the flow
  * expects, AFTER it last passed — a run of another flow, or a session, got
  * there first. The flow may still work; it is worth checking before trusting.
+ *
+ * A look another saved flow expects is not a change: `/products/:id` showing
+ * a different product, or `/` signed out, is the same page in another state.
+ * Counting those warned about pages nothing had touched.
  */
 export async function flowPagesChanged(app: string, flow: Pick<Flow, 'steps'>, lastPassed?: string): Promise<PageChange[]> {
   const expected = [...new Set(flow.steps.map((s) => s.expectedSig).filter((s): s is string => Boolean(s)))];
   if (!expected.length) return [];
-  const { pages } = await collections();
+  const { pages, flows } = await collections();
+  const byFlows = new Set<string>();
+  for (const f of await flows.find({ app }, { projection: { steps: 1 } }).toArray()) {
+    for (const s of f.steps ?? []) if (s.expectedSig) byFlows.add(s.expectedSig);
+  }
   const after = lastPassed ? new Date(lastPassed) : new Date(0);
   const out: PageChange[] = [];
   for (const page of [...new Set(expected.map(pageOf))]) {
     const ours = expected.filter((s) => pageOf(s) === page);
+    const others = [...byFlows].filter((s) => pageOf(s) === page);
     const newer = await pages.findOne(
-      { app, urlPattern: page, sig: { $nin: ours }, outline: { $exists: true }, outlineAt: { $gt: after } },
+      { app, urlPattern: page, sig: { $nin: [...new Set([...ours, ...others])] }, outline: { $exists: true }, outlineAt: { $gt: after } },
       { sort: { outlineAt: -1 }, projection: { outline: 1, outlineAt: 1 } },
     );
     if (!newer?.outline) continue;

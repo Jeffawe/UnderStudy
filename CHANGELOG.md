@@ -9,6 +9,28 @@ What changed in each release of `@jeffawe/understudy`. Newest first.
   it: a document inserted with its own `_id`, or an id set by an update, came
   back as a plain object. Stores copied documents with `structuredClone`, which
   drops the ObjectId type; they now copy them keeping it.
+- **Controls with ": " in their name were missing** from `look`, step diffs and
+  kept outlines ("Normal: 98.6 - 100.4 F", "Step 2: Review"): Playwright
+  quotes those lines, and the outline skipped them.
+- **"Check out" was taken for a commit**, so running up to the commit stopped
+  at the cart. A link's words never make it a commit (a payment site still
+  does), and "checkout" / "check out" no longer count; "Place order" does.
+- **`emit` wrote a regex name as a string** (`/^Cart/` became `'^Cart'`), so
+  the exported test matched nothing.
+- **Recall warned that unchanged pages "looked different"**: another product
+  on `/products/:id`, or `/` signed out, counted as a change. A look another
+  saved flow expects no longer does.
+- **Drift missed a page a step only passes through** (an upsell that
+  redirects on to checkout by itself). Such pages are now in the run's path,
+  as `/offer#passed`, and on the step as `passedThrough`. A flow with one sees
+  it as new drift once, on its first run after this version.
+- **A response wait set up before two clicks** was replayed after the second,
+  missing the first one's answer. It now counts from where it was set up
+  (`fromActionsBack`), in replay and in `emit`.
+- **`emit` and save now agree**: a test `emit` printed saves back the same.
+  `const X = process.env.X` reads env `X` (it was looked up under another
+  name), and its regex and field checks on responses are read back instead of
+  refused.
 
 ### Changed
 - **Seams can take a few clicks.** When no single link joins two flows, the
@@ -19,6 +41,11 @@ What changed in each release of `@jeffawe/understudy`. Newest first.
   (`source: "run"`), an agent's seam answer as `source: "agent"`; older links
   have neither. An agent's answer still bridges its own seam, and becomes part
   of longer routes once a run walks it.
+- An unproven flow needs a clearly better match (0.05) to rank above a proven
+  one in recall, not just a tie.
+- A session's `select` step says what it picked (`selected`).
+- A `wait_url` step waits at least 30 s unless it says otherwise; it ends as
+  soon as the address matches.
 
 ### Added
 - **A Relate graph engine** (`src/plan/relate.ts`): the same planning
