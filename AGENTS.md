@@ -5,20 +5,13 @@ each app from browser recordings and keeps that knowledge as searchable memory
 in MongoDB, so the user can ask for a goal such as "test login" and you use
 the remembered app instead of clicking blindly through it.
 
-This file is the Codex entry point. Keep it small. Codex does not expand
-Claude's `@REASONER.md` import, so it says what `CLAUDE.md` does by import.
+This file is the entry point for agents that read `AGENTS.md`. Keep it small.
+It says here what agents that import `REASONER.md` get from that import.
 
-## Launch profile
+## Scope
 
-When starting Codex specifically for this repository, use the scoped profile:
-
-```bash
-codex --profile understudy-only --cd /path/to/understudy
-```
-
-That profile is intentionally Understudy-only. Do not use broader profiles or
-approve access outside this folder unless the user explicitly asks for that
-specific task.
+Start the agent scoped to this folder. Do not approve access outside it unless
+the user explicitly asks for that specific task.
 
 ## Every session
 

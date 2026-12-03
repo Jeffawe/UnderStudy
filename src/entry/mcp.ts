@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * understudy MCP server — memory and execution for any agent that speaks MCP
- * (Claude Code, Codex, Cursor…). The agent is the model: Understudy never
+ * (any MCP client). The agent is the model: Understudy never
  * calls one. REASONER.md is the contract for using these tools.
  *
  *   understudy_recall          what memory knows about a goal (free, nothing runs)
