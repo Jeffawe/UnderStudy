@@ -46,6 +46,7 @@
     "test": "UNDERSTUDY_DB=sqlite node --import tsx --import ./test/setup.ts --test test/*.test.ts",
     "test:mongo": "node --import tsx --import ./test/setup.ts --test test/*.test.ts",
     "test:relate": "UNDERSTUDY_DB=relate node --import tsx --import ./test/setup.ts --test test/*.test.ts",
+    "demo": "node --import tsx demo/run.ts",
     "prepack": "npm run extension:package && npm run build",
     "understudy": "tsx src/entry/cli.ts",
     "mcp": "tsx src/entry/mcp.ts",
