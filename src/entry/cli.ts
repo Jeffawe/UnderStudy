@@ -53,6 +53,9 @@ USAGE
 COMMANDS
   config                where settings come from; set them, or point at an env file
   doctor                check the database, vector search and embedder
+  flush                 a Relate store (UNDERSTUDY_DB=relate:<file.rl>): write the
+                        file now (it's written shortly after changes anyway);
+                        --force keeps your working copy, --reload takes the file
   reembed               rebuild every vector with the model now configured, then
                         re-fit each app's recall cutoffs from its kept goals
   calibrate <app>       fit when recall calls a goal known, for this app and model
@@ -288,6 +291,11 @@ async function cmdDoctor() {
     console.log('\nvector search is not ready yet — a new index can take a minute; run doctor again.');
     process.exitCode = 1;
   }
+}
+
+/** A Relate store writes its file shortly after changes; this writes it now, or settles a file that changed underneath. */
+async function cmdFlush(flags: Flags) {
+  console.log(await store.flushStore({ force: flags.has('force'), reload: flags.has('reload') }));
 }
 
 async function cmdReembed() {
@@ -1344,6 +1352,7 @@ async function main() {
 
   switch (command) {
     case 'doctor': return cmdDoctor();
+    case 'flush': return cmdFlush(flags);
     case 'config': return cmdConfig(rest, flags);
     case 'extension': return cmdExtension();
     case 'app': return cmdApp(rest, flags);

@@ -93,5 +93,7 @@ export interface Adapter {
   serverInfo(): Promise<string>;
   /** Delete everything Understudy stored here. Tests use it. */
   dropAll(): Promise<void>;
+  /** A store that keeps memory in two places (Relate: a working copy and its file) writes the file now. Others have none. */
+  flush?(): Promise<string>;
   close(): Promise<void>;
 }

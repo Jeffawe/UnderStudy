@@ -79,6 +79,7 @@ understudy doctor    # connects, creates its tables or collections, and says wha
 | MariaDB | `mariadb://user:password@host:3306/database` |
 | SQL Server / Azure SQL | `sqlserver://user:password@host:1433/database` |
 | Oracle | `oracle://user:password@host:1521/service` |
+| [Relate](https://relatedb.ai) (a graph in one file) | `relate:~/somewhere/memory.rl` |
 
 - **The password stays on your machine.** `config set` writes it to
   `~/.understudy/understudy.env`, which only you can read. `understudy config`
@@ -86,6 +87,10 @@ understudy doctor    # connects, creates its tables or collections, and says wha
   can put `UNDERSTUDY_DB` in the `env` block of its MCP config instead.
 - **A password with `@ : / ? #` or `%` in it** must be URL-encoded (`@` is
   `%40`): `node -p 'encodeURIComponent("my@pass")'`.
+- **Relate keeps memory as a graph in one `.rl` file** you can commit and open
+  with `relate query`. Understudy works in a SQLite copy of it, so the MCP
+  server and the CLI can share it, and writes the file shortly after each
+  change (or now: `understudy flush`).
 - **Drivers install themselves.** SQLite and MongoDB come with Understudy. The
   first time you use Postgres, MySQL/MariaDB, SQL Server or Oracle, Understudy
   installs its driver into `~/.understudy/drivers` (about a second, once). Set

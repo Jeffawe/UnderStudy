@@ -30,6 +30,14 @@ What changed in each release of `@jeffawe/understudy`. Newest first.
 - **`understudy graph <app>`** writes an app's planning graph to a Relate file
   (`--out <file.rl>`) to open and query, and lists what memory is missing:
   states nothing establishes, states nothing needs, flows with no recorded page.
+- **Relate as a store**: `UNDERSTUDY_DB=relate:<file.rl>` keeps memory as a
+  graph in one Relate file: every document, and the flows, states, pages,
+  links, runs and findings between them. A Relate file opens in one process at
+  a time, so Understudy works in a SQLite copy of it (shared by the MCP server
+  and the CLI) and rewrites the file shortly after changes, and on exit. With
+  no copy yet (a fresh clone) it is built from the file. `understudy flush`
+  writes it now; a file changed underneath is refused until `--force` or
+  `--reload`. `npm run test:relate` runs the suite on it.
 - **Gaps in recall and doctor.** Recall (with steps, as agents get it) lists
   what memory lacks around the flow it found, in `gaps`, and says so in `why`
   when the flow needs a state no flow establishes. `understudy doctor` says

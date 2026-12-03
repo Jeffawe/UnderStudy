@@ -31,6 +31,28 @@ graph-shaped parts of planning answered by a graph.
   Found doing it: `member-has-active-bundle` is required by two flows and
   established by none.
 
+## Also a store (decided 2026-12-03)
+
+The user wanted Relate as a database option too: `UNDERSTUDY_DB=relate:<file.rl>`
+(`src/store/relatedb.ts`, `src/store/relate-sync.ts`). The one-process lock is
+handled inside the adapter, so nothing else changes and other databases don't
+have it:
+- **Working copy**: a SQLite file per `.rl` (`~/.understudy/relate/<hash>.db`)
+  that every process reads and writes. Writes are counted in its own
+  `relate_sync` collection.
+- **Flush**: 1.5 s after the last write, and on close, a child process builds a
+  new `.rl` beside the old (its name must end in `.rl`, or Relate makes a
+  directory store) and renames it over: every document as a node with its JSON
+  in `doc`, plus the graph. A lock file keeps it to one flush at a time. The
+  child ending is what releases the file.
+- **Hydrate**: no working copy, so one is built from the `.rl`'s documents,
+  and linked into place only if none appeared meanwhile.
+- **A `.rl` changed underneath** (size or mtime differs from the last flush):
+  opening refuses; `understudy flush --force` keeps the working copy,
+  `--reload` takes the file. No merging.
+- Found doing it: SQL stores turned ObjectIds into plain objects when copying a
+  document that already had one (`structuredClone`); fixed for every store.
+
 ## Built
 
 1. `Graph` interface and `plainGraph` (`src/plan/graph.ts`); planner states

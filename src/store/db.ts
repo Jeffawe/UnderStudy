@@ -8,6 +8,8 @@
  *   UNDERSTUDY_DB=sqlserver://…  or  mssql://…        SQL Server, Azure SQL
  *   UNDERSTUDY_DB=oracle://user:pw@host:1521/service  Oracle
  *   UNDERSTUDY_DB=sqlite  or  sqlite:<path>           a file (~/.understudy/understudy.db)
+ *   UNDERSTUDY_DB=relate  or  relate:<path>.rl        a Relate file (~/.understudy/understudy.rl), worked on
+ *                                                     through a SQLite copy — see store/relatedb.ts
  *
  * Nothing set is SQLite. MONGODB_URI, the old name, still works.
  * UNDERSTUDY_DB_NAME (or MONGODB_DB), `understudy` unless set, is the database
@@ -18,7 +20,7 @@
  * queries: see store/adapter.ts for what one must do, and how to add another.
  */
 
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { HOME, expandHome } from './settings.js'; // also loads settings before anything reads them
 import type { App, Flow, Page, Note, Finding, Run, EmbedderMeta } from './types.js';
 import { SCHEMA, type Adapter, type Collection, type Document, type VectorIndexState } from './adapter.js';
@@ -40,6 +42,7 @@ const KINDS = {
   mssql: { schemes: ['sqlserver', 'mssql'], label: 'SQL Server' },
   oracle: { schemes: ['oracle'], label: 'Oracle' },
   sqlite: { schemes: ['sqlite'], label: 'SQLite' },
+  relate: { schemes: ['relate'], label: 'Relate' },
 } as const;
 export type DbKind = keyof typeof KINDS;
 
@@ -62,6 +65,12 @@ export function dbChoice(env = process.env): DbChoice {
     const path = url.slice('sqlite:'.length).replace(/^\/\/(?=\/)/, ''); // sqlite:///abs and sqlite:/abs are the same file
     return { kind: 'sqlite', target: path === ':memory:' ? path : expandHome(path), name, from };
   }
+  if (url === 'relate' || url === 'relate:') return { kind: 'relate', target: join(HOME, 'understudy.rl'), name, from };
+  if (url.startsWith('relate:')) {
+    const path = expandHome(url.slice('relate:'.length).replace(/^\/\/(?=\/)/, ''));
+    if (!path.endsWith('.rl')) throw new Error(`${from}=relate:${path} — a Relate store is one file ending in .rl`);
+    return { kind: 'relate', target: resolve(path), name, from };
+  }
   const scheme = /^([a-z][a-z0-9+.-]*):\/\//i.exec(url)?.[1]?.toLowerCase();
   const kind = (Object.keys(KINDS) as DbKind[]).find((k) => (KINDS[k].schemes as readonly string[]).includes(scheme ?? ''));
   if (kind) return { kind, target: url, name, from };
@@ -74,6 +83,7 @@ export function dbChoice(env = process.env): DbChoice {
 /** The chosen database in one line, without connecting — never credentials. */
 export function describeChoice(c = dbChoice()): string {
   if (c.kind === 'sqlite') return `SQLite ${c.target} (tables ${c.name}_*)`;
+  if (c.kind === 'relate') return `Relate ${c.target} (worked on through a SQLite copy in ${join(HOME, 'relate')})`;
   if (c.kind === 'mongodb') return `MongoDB ${describeMongoUri(c.target)} (database ${c.name})`;
   return `${KINDS[c.kind].label} ${withoutCredentials(c.target)} (tables ${c.name}_*)`;
 }
@@ -91,6 +101,7 @@ export function connect(): Promise<Adapter> {
       case 'mssql': return (await import('./mssql.js')).openMssql(c.target, c.name);
       case 'oracle': return (await import('./oracle.js')).openOracle(c.target, c.name);
       case 'sqlite': return (await import('./sqlite.js')).openSqlite(c.target, c.name);
+      case 'relate': return (await import('./relatedb.js')).openRelate(c.target, c.name);
     }
   })().catch((err) => {
     open = undefined;
@@ -103,6 +114,18 @@ export async function close(): Promise<void> {
   const was = open;
   open = undefined;
   await (await was?.catch(() => undefined))?.close();
+}
+
+/**
+ * Write a store that keeps memory in two places (Relate) to its file now.
+ * `force` / `reload` settle a Relate file that changed underneath its working
+ * copy; they work without opening the store, which refuses until then.
+ */
+export async function flushStore(opts: { force?: boolean; reload?: boolean } = {}): Promise<string> {
+  const c = dbChoice();
+  if (c.kind === 'relate' && (opts.force || opts.reload)) return (await import('./relatedb.js')).maintain(c.target, c.name, opts);
+  const d = await connect();
+  return d.flush ? d.flush() : `nothing to flush: ${KINDS[c.kind].label} writes as it goes`;
 }
 
 /** Where the memory is, for messages — never credentials. */
