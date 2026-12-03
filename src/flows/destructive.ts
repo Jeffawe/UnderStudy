@@ -15,8 +15,13 @@
 
 import type { Step } from '../store/types.js';
 
+/**
+ * Not "checkout" / "check out": that control goes TO the checkout page, where
+ * "Place order" or "Pay" is the commit. Counting it stopped every
+ * run-up-to-the-commit at the cart, before the page it was meant to check.
+ */
 const COMMIT_WORDS =
-  /\b(pay|purchase|buy|book|place order|order now|checkout|check out|confirm|delete|remove account|reset|deactivate|destroy|publish|subscribe|charge|submit order)\b/i;
+  /\b(pay|purchase|buy|book|place order|order now|confirm|delete|remove account|reset|deactivate|destroy|publish|subscribe|charge|submit order)\b/i;
 
 const PAYMENT_HOSTS =
   /(^|\.)(stripe|paypal|braintree|adyen|checkout|squareup|klarna|worldpay|authorize)\.(com|net|io)$/i;
@@ -29,10 +34,17 @@ const PAYMENT_HOSTS =
  */
 const COMMITTING_ACTIONS = new Set(['click', 'press', 'dispatch_click']);
 
+/**
+ * A link only goes somewhere: "Buy now" as a link opens the product page, and
+ * the button on it buys. So a link's words never make it a commit (reaching a
+ * payment site still does).
+ */
+const NAVIGATES = new Set(['link']);
+
 /** Why this step is destructive, or null if nothing says it is. */
-export function destructiveReason(step: Pick<Step, 'action' | 'name' | 'url'>): string | null {
+export function destructiveReason(step: Pick<Step, 'action' | 'name' | 'url'> & { role?: string }): string | null {
   const name = (step.name ?? '').trim();
-  if (name && COMMITTING_ACTIONS.has(step.action) && COMMIT_WORDS.test(name)) {
+  if (name && COMMITTING_ACTIONS.has(step.action) && !NAVIGATES.has(step.role ?? '') && COMMIT_WORDS.test(name)) {
     return `commit-shaped control "${name}"`;
   }
   try {
@@ -61,7 +73,7 @@ export interface CommitStep {
  * matched the same way the run's safety gate matches them.
  */
 export function commitSteps(
-  steps: Pick<Step, 'action' | 'name' | 'url'>[],
+  steps: (Pick<Step, 'action' | 'name' | 'url'> & { role?: string })[],
   controls: ReadonlyMap<string, string> = new Map(),
 ): CommitStep[] {
   const out: CommitStep[] = [];
@@ -75,7 +87,7 @@ export function commitSteps(
 }
 
 /** Why the flow is destructive — every step that makes it so — or null. */
-export function flowDestructiveReason(steps: Pick<Step, 'action' | 'name' | 'url'>[]): string | null {
+export function flowDestructiveReason(steps: (Pick<Step, 'action' | 'name' | 'url'> & { role?: string })[]): string | null {
   const found = commitSteps(steps);
   return found.length ? found.map((c) => `step ${c.index}: ${c.reason}`).join('; ') : null;
 }

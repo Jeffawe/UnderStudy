@@ -224,6 +224,25 @@ function literalConsts(file: ts.SourceFile): Map<string, string> {
   return out;
 }
 
+/**
+ * `const MEMBER_PASSWORD = process.env.MEMBER_PASSWORD ?? ''` → MEMBER_PASSWORD
+ * reads env MEMBER_PASSWORD. What `emit` writes, so a test it printed saves
+ * back reading the same variable, not one named after the const.
+ */
+function envConsts(file: ts.SourceFile): Map<string, string> {
+  const out = new Map<string, string>();
+  const visit = (node: ts.Node) => {
+    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer
+      && ts.isVariableDeclarationList(node.parent) && (node.parent.flags & ts.NodeFlags.Const)) {
+      const env = envVariable(node.initializer);
+      if (env) out.set(node.name.text, env);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(file);
+  return out;
+}
+
 /** Join a possibly-relative spec URL onto the app's base URL. */
 function absolute(url: string, base: string): string {
   try {
@@ -421,12 +440,13 @@ function locatorBit(method: string, args: readonly ts.Expression[]): LocatorBit 
  * `fill(MEMBER.email)`                → valueRef 'MEMBER.email'  ← already the IR shape
  * `fill(process.env.SHOP_PASSWORD!)`  → valueRef 'ENV.SHOP_PASSWORD'
  */
-function readArgument(arg: ts.Expression | undefined, consts: ReadonlyMap<string, string> = new Map()): { value?: string; valueRef?: string } {
+function readArgument(arg: ts.Expression | undefined, consts: ReadonlyMap<string, string> = new Map(), envOf: ReadonlyMap<string, string> = new Map()): { value?: string; valueRef?: string } {
   if (!arg) return {};
   const literal = text(arg) ?? templateText(arg);
   if (literal !== undefined) return { value: literal };
   // `fill(member)` with `const member = 'Ada'` in the script: a variable, defaulting to that.
   if (ts.isIdentifier(arg) && consts.has(arg.text) && VAR_NAME.test(arg.text)) return { value: `{{${arg.text}}}` };
+  if (ts.isIdentifier(arg) && envOf.has(arg.text)) return { valueRef: `ENV.${envOf.get(arg.text)}` };
 
   // A script reading its own environment — what an agent's script usually
   // does for a password. Every spelling of it becomes ENV.<NAME>, whose value
@@ -659,6 +679,9 @@ function expectCall(node: ts.CallExpression): { matcher: string; negated: boolea
 /** Waits that sit in `Promise.all([...])` beside the action that triggers them. */
 const WAIT_METHODS = new Set(['waitForURL', 'waitForSelector', 'waitForLoadState', 'waitForNavigation', 'waitForResponse', 'waitForRequest', 'waitForEvent']);
 
+/** Steps that check rather than act — the same set replay treats as waits. */
+const WAIT_ACTIONS = new Set(['wait_url', 'wait_text', 'wait_response', 'assert', 'snapshot']);
+
 const isWaitCall = (e: ts.Expression): boolean => {
   const x = ts.isAwaitExpression(e) ? e.expression : e;
   return ts.isCallExpression(x) && ts.isPropertyAccessExpression(x.expression) && WAIT_METHODS.has(x.expression.name.text);
@@ -695,6 +718,7 @@ export function parseScriptSource(
   const warnings: string[] = [];
   const dropped: string[] = [];
   const consts = literalConsts(sourceFile);
+  const fromEnv = envConsts(sourceFile);
 
   // A static read cannot know which page it is on, so the last goto (or literal
   // URL wait) stands in. Anything before the first goto is attributed to the
@@ -748,8 +772,12 @@ export function parseScriptSource(
 
   // `const answer = page.waitForResponse(...)`, the click, then `await answer`:
   // Playwright's way of not missing a fast response. The wait belongs where it
-  // is AWAITED — after the click — not where it was set up.
-  const deferred = new Map<string, ts.CallExpression>();
+  // is AWAITED — after the click — not where it was set up. Where it was set up
+  // is kept too: set up before two clicks, it counts answers to the first.
+  const deferred = new Map<string, { call: ts.CallExpression; at: number }>();
+  /** How many actions ran since event `at`: the wait counts answers from the first of them. */
+  const actionsSince = (at: number) => events.slice(at).filter((e) => !WAIT_ACTIONS.has(e.action)).length;
+  const sinceHint = (at: number) => (actionsSince(at) > 1 ? { fromActionsBack: actionsSince(at) } : {});
 
   /** An `assert` step on an element (or, for `title`, the page). */
   const pushAssert = (t: Target, kind: AssertKind, arg: ts.Expression | undefined, node: ts.Node, more: Record<string, unknown> = {}) => {
@@ -767,7 +795,7 @@ export function parseScriptSource(
           valued = redactValue(hint, match.source, undefined, [t.merged.name?.source, t.merged.css, t.merged.testId].filter(Boolean).join(' '));
         }
       } else if (arg && !ts.isArrayLiteralExpression(arg)) {
-        valued = readArgument(arg, consts);
+        valued = readArgument(arg, consts, fromEnv);
       } else {
         return drop(`${kind} check with no single expected value, not kept`, node);
       }
@@ -829,13 +857,28 @@ export function parseScriptSource(
   const visit = (node: ts.Node): void => {
     if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer && ts.isCallExpression(node.initializer)
       && ts.isPropertyAccessExpression(node.initializer.expression) && node.initializer.expression.name.text === 'waitForResponse') {
-      deferred.set(node.name.text, node.initializer);
+      deferred.set(node.name.text, { call: node.initializer, at: events.length });
       return;
     }
+    // `expect((await (await response5).json())?.items?.[0]?.id).toBe(3)` — how
+    // `emit` checks a field of the answer: the wait, with the check on it.
+    if (ts.isExpressionStatement(node)) {
+      const m = node.getText().match(/^expect\(\(await \(await (\w+)\)\.json\(\)\)((?:\?\.(?:\w+|\[\d+\]))+)\)\.(toBe|toBeGreaterThan|toBeDefined)\(([^)]*)\);?$/);
+      const kept = m && deferred.get(m[1]!);
+      if (m && kept) {
+        deferred.delete(m[1]!);
+        const field = m[2]!.split('?.').filter(Boolean).map((k) => k.replace(/^\[(\d+)\]$/, '$1')).join('.');
+        let expected: unknown;
+        try { expected = m[4] ? JSON.parse(m[4]) : undefined; } catch { expected = undefined; }
+        const check = m[3] === 'toBe' ? { equals: expected } : m[3] === 'toBeGreaterThan' ? { above: Number(m[4]) } : {};
+        pushWaitResponse(kept.call.arguments[0], kept.call, { field, ...check, ...timeoutHint(kept.call.arguments[1]), ...sinceHint(kept.at) });
+        return;
+      }
+    }
     if (ts.isAwaitExpression(node) && ts.isIdentifier(node.expression) && deferred.has(node.expression.text)) {
-      const call = deferred.get(node.expression.text)!;
+      const { call, at } = deferred.get(node.expression.text)!;
       deferred.delete(node.expression.text);
-      pushWaitResponse(call.arguments[0], call, timeoutHint(call.arguments[1]));
+      pushWaitResponse(call.arguments[0], call, { ...timeoutHint(call.arguments[1]), ...sinceHint(at) });
       return;
     }
 
@@ -1028,7 +1071,7 @@ export function parseScriptSource(
               if (option !== undefined) raw = { value: option };
               else if (first && (ts.isObjectLiteralExpression(first) || ts.isArrayLiteralExpression(first))) {
                 warnings.push(`${method}() with ${ts.isArrayLiteralExpression(first) ? 'several values' : 'an options object'} cannot be represented: ${snippet(node)}`);
-              } else raw = readArgument(first, consts);
+              } else raw = readArgument(first, consts, fromEnv);
             }
             const fieldHint = merged.name?.source || merged.testId || merged.css || 'field';
             const secretSignal = [merged.name?.source, merged.css, merged.testId].filter(Boolean).join(' ');
@@ -1068,7 +1111,7 @@ export function parseScriptSource(
   };
 
   visit(sourceFile);
-  for (const [name, call] of deferred) refuse(`waitForResponse() kept in "${name}" but never awaited`, call);
+  for (const [name, { call }] of deferred) refuse(`waitForResponse() kept in "${name}" but never awaited`, call);
   // A variable is filled in a step's own name or value only — not in a locator it's scoped by.
   for (const e of events) {
     if (e.hints && JSON.stringify(e.hints).includes('{{')) warnings.push(`a \${…} in a filter or an outer locator can't be a variable — only in the element's own name, or a value: ${e.action} ${e.name ?? ''}`.trim());
@@ -1103,10 +1146,17 @@ function responseWaitFrom(arg: ts.Expression | undefined): { check?: Record<stri
   if (!ts.isArrowFunction(arg) && !ts.isFunctionExpression(arg)) return { why: 'waitForResponse() with a predicate held in a variable' };
   const body = arg.body.getText();
   const url = body.match(/\.url\(\)\s*(?:\.(?:includes|endsWith|startsWith)\(\s*|===?\s*)['"`]([^'"`]+)['"`]/)?.[1];
-  if (!url) return { why: 'waitForResponse() predicate with no literal address in it (r.url().includes(\'…\'))' };
+  // `/\/api\/visits/i.test(r.url())` — the shape `emit` writes for a regex or a glob.
+  const regex = url ? undefined : body.match(/(?:^|[^\w$])\/((?:[^/\\\n]|\\.)+)\/([a-z]*)\.test\(\s*\w+\.url\(\)\s*\)/);
+  if (!url && !regex) return { why: 'waitForResponse() predicate with no literal address in it (r.url().includes(\'…\'))' };
   const status = body.match(/\.status\(\)\s*===?\s*(\d{3})/)?.[1];
   const method = body.match(/\.method\(\)\s*===?\s*['"`]([A-Za-z]+)['"`]/)?.[1];
-  return { check: { url, ...(status ? { status: Number(status) } : {}), ...(method ? { method: method.toUpperCase() } : {}) } };
+  return {
+    check: {
+      url: url ?? regex![1]!, ...(regex ? { urlRegex: true, urlFlags: regex[2] } : {}),
+      ...(status ? { status: Number(status) } : {}), ...(method ? { method: method.toUpperCase() } : {}),
+    },
+  };
 }
 
 /** `{ untilUrl: '/done', untilText: 'Accepted' }`, literals only. */

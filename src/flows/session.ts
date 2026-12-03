@@ -246,7 +246,7 @@ export async function step(id: string, raw: Record<string, unknown>) {
 
   // A commit runs only when allowed; saving proves a flow up to it anyway.
   const fact = given.name ? (await destructiveControls(s.app)).get(given.name.toLowerCase()) : undefined;
-  const commits = destructiveReason({ action: given.action, ...(given.name ? { name: given.name } : {}), url: page.url() })
+  const commits = destructiveReason({ action: given.action, ...(given.name ? { name: given.name } : {}), ...(given.role ? { role: given.role } : {}), url: page.url() })
     ?? (fact && ['click', 'press'].includes(given.action) ? `a fact says it commits something real: ${fact}` : null);
   if (commits && !s.allowPurchases) {
     return {
@@ -283,8 +283,13 @@ export async function step(id: string, raw: Record<string, unknown>) {
   });
 
   const during = s.stepper.signals.slice(signalsBefore);
+  // What a select ended up on, read back from the page: proof it took, even when the diff says nothing.
+  const picked = event.action === 'select'
+    ? after.find((c) => (c.role === 'combobox' || c.role === 'listbox') && (!given.name || c.name === given.name))?.options?.find((x) => x.endsWith('*'))?.slice(0, -1)
+    : undefined;
   return {
     n, ...result(o), ms,
+    ...(picked !== undefined ? { selected: picked } : {}),
     url: page.url(),
     ...(o.sig && o.sig !== sigBefore ? { newPage: true } : {}),
     ...(diff.appeared.length ? { appeared: diff.appeared } : {}),
