@@ -143,3 +143,18 @@ test('replace, delete, and unique keys', async () => {
   const { insertedId } = await c.insertOne({ app: 'e', slug: 'x' });
   assert.ok(insertedId instanceof ObjectId);
 });
+
+test('ids and dates stay themselves: inserted with their own _id, or set by an update', async () => {
+  const t = await things();
+  const own = new ObjectId();
+  const ref = new ObjectId();
+  const at = new Date('2026-12-03T10:00:00Z');
+  await t.insertOne({ _id: own, app: 'ids', slug: 'own-id', at });
+  await t.updateOne({ _id: own }, { $set: { nested: { flow: 'x' }, ref, refs: [ref] } as never });
+  const back = (await t.findOne({ _id: own })) as unknown as { _id: unknown; at: unknown; ref: unknown; refs: unknown[] };
+  assert.ok(back._id instanceof ObjectId && back._id.equals(own), `_id came back as ${JSON.stringify(back._id)}`);
+  assert.ok(back.ref instanceof ObjectId && back.ref.equals(ref), 'an ObjectId set by $set');
+  assert.ok(back.refs[0] instanceof ObjectId, 'and one inside an array');
+  assert.ok(back.at instanceof Date && +back.at === +at);
+  await t.deleteOne({ _id: own });
+});

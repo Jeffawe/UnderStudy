@@ -4,6 +4,12 @@ What changed in each release of `@jeffawe/understudy`. Newest first.
 
 ## Unreleased
 
+### Fixed
+- **On SQL databases, an ObjectId stayed an ObjectId** only when Understudy made
+  it: a document inserted with its own `_id`, or an id set by an update, came
+  back as a plain object. Stores copied documents with `structuredClone`, which
+  drops the ObjectId type; they now copy them keeping it.
+
 ### Changed
 - **Seams can take a few clicks.** When no single link joins two flows, the
   planner chains up to 4 links from the page map, but only links a run has
