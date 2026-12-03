@@ -3,7 +3,7 @@
  * it can't decide alone.
  *
  *   start(goal) ─▶ decompose? ─▶ bind each sub-goal ─▶ safety ─▶ seams ─▶ planned
- *                   (ask)          (recall)                       (ask if stuck)
+ *                   (ask)            (recall)                     (ask if stuck)
  *
  * Every question is asked BEFORE a browser opens. Once a plan is complete it
  * runs to the end without pausing; anything odd on the way becomes a finding.
