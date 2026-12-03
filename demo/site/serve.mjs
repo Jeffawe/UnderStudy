@@ -18,10 +18,11 @@ async function file(path) {
 const port = Number(process.argv[2] ?? process.env.PORT ?? 4173);
 createServer(async (req, res) => {
   const path = decodeURIComponent(new URL(req.url, 'http://x').pathname).replace(/\/$/, '') || '/';
-  let page = await file(path === '/' ? 'index.html' : extname(path) ? path : `${path}.html`);
+  // With cleanUrls, Vercel serves /shop from shop.html and never /shop.html itself.
+  let page = path.endsWith('.html') ? undefined : await file(path === '/' ? 'index.html' : extname(path) ? path : `${path}.html`);
   if (!page && !extname(path)) {
     const rewrite = routes.find(([re]) => re.test(path));
-    if (rewrite) page = await file(rewrite[1]);
+    if (rewrite) page = await file(`${rewrite[1]}.html`); // with cleanUrls, Vercel rewrites to the page's clean name
   }
   const status = page ? 200 : 404;
   page ??= await file('404.html');
