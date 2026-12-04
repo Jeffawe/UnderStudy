@@ -5,11 +5,10 @@
  * Vector Search, through the `$vectorSearch` stage.
  */
 
-import { MongoClient, type Collection as MongoCollection, type Document } from 'mongodb';
+import type { Collection as MongoCollection, Document } from 'mongodb';
 import { SCHEMA, type Adapter, type Collection, type VectorIndexState } from './adapter.js';
-
-/** Host only, never credentials — safe to print. */
-export const describeMongoUri = (uri: string) => uri.replace(/^mongodb(\+srv)?:\/\/(?:[^@/]*@)?([^/?]+).*$/, 'mongodb$1://$2');
+import { describeMongoUri } from './db.js';
+import { driverModule } from './drivers.js';
 
 export const VECTOR_INDEX = 'embedding';
 
@@ -37,6 +36,8 @@ function vectorDefinition(dims: number) {
 }
 
 export async function openMongo(uri: string, dbName: string): Promise<Adapter> {
+  // The driver isn't installed with Understudy: it is fetched the first time MongoDB is the database.
+  const { MongoClient } = await driverModule<typeof import('mongodb')>('mongodb', 'a MongoDB database');
   const client = new MongoClient(uri, { serverSelectionTimeoutMS: 8000 });
   await client.connect();
   const db = client.db(dbName);

@@ -21,7 +21,7 @@
  */
 
 import { createHash } from 'node:crypto';
-import { BSON, ObjectId } from 'mongodb';
+import { EJSON, ObjectId } from 'bson';
 import { SCHEMA, type Adapter, type Collection, type Cursor, type Document, type FindOptions, type VectorIndexState } from './adapter.js';
 import { applyUpdate, matches, nearest, project, seedFrom, sortBy } from './query.js';
 
@@ -51,8 +51,8 @@ export interface SqlDriver extends Sql {
 }
 
 /** Dates and ids survive the trip through JSON as `{"$date": …}` and `{"$oid": …}`. */
-const toJson = (doc: unknown) => BSON.EJSON.stringify(doc, { relaxed: true });
-const fromJson = (text: string) => BSON.EJSON.parse(text, { relaxed: true }) as Doc;
+const toJson = (doc: unknown) => EJSON.stringify(doc, { relaxed: true });
+const fromJson = (text: string) => EJSON.parse(text, { relaxed: true }) as Doc;
 const idKey = (id: unknown) => toJson(id);
 
 class Duplicate extends Error {}

@@ -86,11 +86,11 @@ understudy doctor    # connects, creates its tables or collections, and says wha
   can put `UNDERSTUDY_DB` in the `env` block of its MCP config instead.
 - **A password with `@ : / ? #` or `%` in it** must be URL-encoded (`@` is
   `%40`): `node -p 'encodeURIComponent("my@pass")'`.
-- **Drivers install themselves.** SQLite and MongoDB come with Understudy. The
-  first time you use Postgres, MySQL/MariaDB, SQL Server or Oracle, Understudy
-  installs its driver into `~/.understudy/drivers` (about a second, once). Set
-  `UNDERSTUDY_NO_INSTALL=1` to install it yourself instead
-  (`npm install -g pg`, `mysql2`, `mssql` or `oracledb`).
+- **Drivers install themselves.** SQLite comes with Understudy. The
+  first time you use MongoDB, Postgres, MySQL/MariaDB, SQL Server or Oracle,
+  Understudy installs its driver into `~/.understudy/drivers` (a few seconds,
+  once). Set `UNDERSTUDY_NO_INSTALL=1` to install it yourself instead
+  (`npm install -g mongodb`, `pg`, `mysql2`, `mssql` or `oracledb`).
 - **It can share a database.** In a SQL database its tables are named
   `understudy_flows`, `understudy_runs`, and so on. In MongoDB it uses a
   database called `understudy`. `UNDERSTUDY_DB_NAME` changes that name.

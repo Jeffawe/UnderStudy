@@ -24,7 +24,6 @@ import type { App, Flow, Page, Note, Finding, Run, EmbedderMeta } from './types.
 import { SCHEMA, type Adapter, type Collection, type Document, type VectorIndexState } from './adapter.js';
 import { embedderConfig } from './embed.js';
 import { withIds } from '../core/step-ids.js';
-import { describeMongoUri } from './mongo.js';
 import { withoutCredentials } from './sql.js';
 
 export type { Collection, VectorIndexState };
@@ -70,6 +69,9 @@ export function dbChoice(env = process.env): DbChoice {
       `It knows ${Object.values(KINDS).map((k) => `${k.label} (${k.schemes.map((s) => `${s}:`).join(' ')})`).join(', ')}.`,
   );
 }
+
+/** Host only, never credentials — safe to print. */
+export const describeMongoUri = (uri: string) => uri.replace(/^mongodb(\+srv)?:\/\/(?:[^@/]*@)?([^/?]+).*$/, 'mongodb$1://$2');
 
 /** The chosen database in one line, without connecting — never credentials. */
 export function describeChoice(c = dbChoice()): string {

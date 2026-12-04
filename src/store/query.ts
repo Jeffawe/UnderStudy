@@ -15,7 +15,7 @@
  * tested) before it is used, or it would silently match the wrong documents.
  */
 
-import { ObjectId } from 'mongodb';
+import { ObjectId } from 'bson';
 import type { Document } from './adapter.js';
 
 type Doc = Record<string, unknown>;

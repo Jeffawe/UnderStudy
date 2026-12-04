@@ -29,6 +29,13 @@ What changed in each release of `@jeffawe/understudy`. Newest first.
   refused.
 
 ### Changed
+- **The MongoDB driver isn't installed with Understudy any more.** The first
+  time MongoDB is the database, Understudy installs `mongodb` into
+  `~/.understudy/drivers` (a few seconds, once), as it does for the SQL
+  databases. A default install is about 6 MB smaller. Existing MongoDB setups
+  carry on: they install the driver on first use (`UNDERSTUDY_NO_INSTALL=1`
+  stops that; run `npm install -g mongodb` yourself).
+  `bson` (the `ObjectId` every database uses for ids) stays.
 - An unproven flow needs a clearly better match (0.05) to rank above a proven
   one in recall, not just a tie.
 - A session's `select` step says what it picked (`selected`).
