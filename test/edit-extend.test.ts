@@ -264,14 +264,14 @@ test('script import reads `${name}` as a variable, defaulting to the script\'s o
     "await page.getByRole('combobox', { name: 'Plan' }).selectOption({ label: `${tier}` });",
     "await expect(page.getByRole('heading', { name: `Welcome, ${member}` })).toBeVisible();",
   ].join('\n');
-  const { recording, warnings } = parseScriptSource(code, '/tmp/vars.ts', 'shop');
+  const { recording, warnings } = await parseScriptSource(code, '/tmp/vars.ts', 'shop');
   assert.deepEqual(warnings, []);
   assert.deepEqual(recording.events.map((e) => e.name ?? e.action), ['goto', '{{bundle}} bundle', 'Member', 'Plan', 'Welcome, {{member}}']);
   assert.equal(recording.events[2]!.value, '{{member}}', 'a bare const is the variable too');
   assert.equal(recording.events[3]!.value, '{{tier}}');
   assert.deepEqual(recording.vars, { bundle: 'Family', member: 'Ada' }, 'tier has no const: its value is asked for when it is saved');
 
-  const scoped = parseScriptSource("await page.getByRole('row').filter({ hasText: `${who}` }).getByRole('button', { name: 'Edit' }).click();", '/tmp/s.ts', 'shop');
+  const scoped = await parseScriptSource("await page.getByRole('row').filter({ hasText: `${who}` }).getByRole('button', { name: 'Edit' }).click();", '/tmp/s.ts', 'shop');
   assert.match(scoped.warnings.join('\n'), /can't be a variable/, 'a variable that replay would never fill is refused');
 
   const flow = {
@@ -281,7 +281,7 @@ test('script import reads `${name}` as a variable, defaulting to the script\'s o
   const out = emitFlow(flow);
   assert.match(out.code, /const bundle = 'Family\\'s';/);
   assert.match(out.code, /name: `\$\{bundle\} bundle \(\\`best\\`\)`/);
-  const back = parseScriptSource(out.code, '/tmp/back.ts', 'shop');
+  const back = await parseScriptSource(out.code, '/tmp/back.ts', 'shop');
   assert.equal(back.recording.events[1]!.name, '{{bundle}} bundle (`best`)', 'exported and read back, it is the same variable');
   assert.deepEqual(back.recording.vars, { bundle: "Family's" });
 });
