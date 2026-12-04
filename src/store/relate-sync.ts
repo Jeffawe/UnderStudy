@@ -25,7 +25,7 @@
 
 import { existsSync, linkSync, renameSync, rmSync, statSync, writeFileSync, unlinkSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
-import { BSON } from 'mongodb';
+import { EJSON } from 'bson';
 import { SCHEMA, type Adapter } from './adapter.js';
 import { openSqlite } from './sqlite.js';
 import { mergeLinks } from '../memory/pages.js';
@@ -39,8 +39,8 @@ export const COLLECTIONS = [...Object.keys(SCHEMA.unique)];
 const LABEL: Record<string, string> = { apps: 'App', flows: 'Flow', pages: 'Page', notes: 'Note', findings: 'Finding', runs: 'Run', meta: 'Meta' };
 const FORMAT = 1;
 
-const toJson = (v: unknown) => BSON.EJSON.stringify(v, { relaxed: true });
-const fromJson = (s: string) => BSON.EJSON.parse(s, { relaxed: true }) as Doc;
+const toJson = (v: unknown) => EJSON.stringify(v, { relaxed: true });
+const fromJson = (s: string) => EJSON.parse(s, { relaxed: true }) as Doc;
 
 /** The working copy's own record of what it has written and flushed. Lives in its `relate_sync` collection. */
 export interface SyncState { _id: 'sync'; writes: number; flushedWrites: number; rl?: { size: number; mtimeMs: number } }

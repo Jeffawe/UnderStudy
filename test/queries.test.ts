@@ -152,9 +152,11 @@ test('ids and dates stay themselves: inserted with their own _id, or set by an u
   await t.insertOne({ _id: own, app: 'ids', slug: 'own-id', at });
   await t.updateOne({ _id: own }, { $set: { nested: { flow: 'x' }, ref, refs: [ref] } as never });
   const back = (await t.findOne({ _id: own })) as unknown as { _id: unknown; at: unknown; ref: unknown; refs: unknown[] };
-  assert.ok(back._id instanceof ObjectId && back._id.equals(own), `_id came back as ${JSON.stringify(back._id)}`);
-  assert.ok(back.ref instanceof ObjectId && back.ref.equals(ref), 'an ObjectId set by $set');
-  assert.ok(back.refs[0] instanceof ObjectId, 'and one inside an array');
+  // Not instanceof: MongoDB's driver returns its own copy of the class.
+  const isId = (v: unknown, of: InstanceType<typeof ObjectId>) => (v as { _bsontype?: string })._bsontype === 'ObjectId' && String(v) === of.toHexString();
+  assert.ok(isId(back._id, own), `_id came back as ${JSON.stringify(back._id)}`);
+  assert.ok(isId(back.ref, ref), 'an ObjectId set by $set');
+  assert.ok(isId(back.refs[0], ref), 'and one inside an array');
   assert.ok(back.at instanceof Date && +back.at === +at);
   await t.deleteOne({ _id: own });
 });
