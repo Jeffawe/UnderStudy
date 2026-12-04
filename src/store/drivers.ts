@@ -1,12 +1,12 @@
 /**
  * Loading a database's driver, and installing it the first time it's needed.
  *
- * Understudy ships with MongoDB's and SQLite's. Postgres, MySQL/MariaDB, SQL
- * Server and Oracle each need a driver most users never will, so they aren't
- * installed with it. The first time a database needs one, it is installed into
+ * Understudy ships with SQLite's (built into Node). MongoDB, Postgres,
+ * MySQL/MariaDB, SQL Server and Oracle each need a driver most users never
+ * will, so they aren't installed with it. The first time a database needs one, it is installed into
  * ~/.understudy/drivers (no sudo, nothing global) and loaded from there.
  *
- * Only these four packages, and only the versions Understudy's package.json
+ * Only these five packages, and only the versions Understudy's package.json
  * names — never a package or version from a setting. It says what it installs.
  * UNDERSTUDY_NO_INSTALL=1 turns this off: a missing driver then stops with the
  * command to install it yourself.
@@ -22,7 +22,7 @@ import { promisify } from 'node:util';
 import { HOME } from './settings.js';
 
 /** The drivers there are, by package. */
-const DRIVERS = ['pg', 'mysql2', 'mssql', 'oracledb'] as const;
+const DRIVERS = ['mongodb', 'pg', 'mysql2', 'mssql', 'oracledb'] as const;
 
 export const DRIVERS_DIR = () => join(HOME, 'drivers');
 

@@ -12,7 +12,7 @@
  */
 
 import type { Control } from '../core/outline.js';
-import type { ObjectId } from 'mongodb';
+import type { ObjectId } from 'bson';
 import type { RawEvent } from '../core/recording.js';
 
 export type Precondition = 'authenticated' | 'not authenticated';

@@ -15,7 +15,7 @@
  * Ported from the old remember.ts and lessons.ts.
  */
 
-import { ObjectId } from 'mongodb';
+import { ObjectId } from 'bson';
 import { collections, ensureSchema } from '../store/db.js';
 import { embed, embedderConfig } from '../store/embed.js';
 import { triggerProblems } from '../core/trigger.js';

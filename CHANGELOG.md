@@ -33,6 +33,13 @@ What changed in each release of `@jeffawe/understudy`. Newest first.
   refused.
 
 ### Changed
+- **The MongoDB driver isn't installed with Understudy any more.** The first
+  time MongoDB is the database, Understudy installs `mongodb` into
+  `~/.understudy/drivers` (a few seconds, once), as it does for the SQL
+  databases. A default install is about 6 MB smaller. Existing MongoDB setups
+  carry on: they install the driver on first use (`UNDERSTUDY_NO_INSTALL=1`
+  stops that; run `npm install -g mongodb` yourself).
+  `bson` (the `ObjectId` every database uses for ids) stays.
 - **Seams can take a few clicks.** When no single link joins two flows, the
   planner chains up to 4 links from the page map, but only links a run has
   walked; until now it looked one click away. The planner's state and seam

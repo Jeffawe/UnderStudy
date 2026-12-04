@@ -9,7 +9,7 @@
  *   4. stores the run itself                              (runs)
  */
 
-import type { ObjectId } from 'mongodb';
+import type { ObjectId } from 'bson';
 import type { ReplayResult } from '../core/replay.js';
 import type { Run, Step } from '../store/types.js';
 import { collections } from '../store/db.js';

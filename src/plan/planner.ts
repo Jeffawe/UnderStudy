@@ -17,7 +17,7 @@
  */
 
 import { withDefaults } from '../core/vars.js';
-import { ObjectId } from 'mongodb';
+import { ObjectId } from 'bson';
 import { collections } from '../store/db.js';
 import type { Flow, Run, Step } from '../store/types.js';
 import { recall, type FlowMatch } from '../memory/recall.js';
