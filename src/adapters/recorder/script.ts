@@ -26,7 +26,21 @@
 import { readFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join } from 'node:path';
-import ts from 'typescript';
+import type ts from 'typescript';
+import { driverModule } from '../../store/drivers.js';
+
+/**
+ * TypeScript's parser, loaded the first time a script is read. The package is
+ * 23 MB and nothing else needs it, so it isn't installed with Understudy: it is
+ * fetched once into ~/.understudy/drivers (or found beside Understudy when
+ * installed there). Only its parser is used, never its type checker.
+ */
+let TS!: typeof ts;
+async function loadTypescript(): Promise<void> {
+  if (TS) return;
+  const m = await driverModule<{ default?: typeof ts } & typeof ts>('typescript', 'reading a Playwright script', 'Reading a Playwright script needs typescript');
+  TS = m.default ?? m;
+}
 import { VAR_NAME, varsOf } from '../../core/vars.js';
 import {
   buildRecording,
@@ -193,7 +207,7 @@ export interface ParsedScript {
 }
 
 const text = (node: ts.Node): string | undefined =>
-  ts.isStringLiteralLike(node) ? node.text : undefined;
+  TS.isStringLiteralLike(node) ? node.text : undefined;
 
 /**
  * `` `${bundle} bundle` `` → `{{bundle}} bundle`: a flow variable (core/vars.ts),
@@ -201,10 +215,10 @@ const text = (node: ts.Node): string | undefined =>
  * `const bundle = 'Family'` (see literalConsts). Anything cleverer is not read.
  */
 function templateText(node: ts.Node): string | undefined {
-  if (!ts.isTemplateExpression(node)) return undefined;
+  if (!TS.isTemplateExpression(node)) return undefined;
   let out = node.head.text;
   for (const span of node.templateSpans) {
-    if (!ts.isIdentifier(span.expression) || !VAR_NAME.test(span.expression.text)) return undefined;
+    if (!TS.isIdentifier(span.expression) || !VAR_NAME.test(span.expression.text)) return undefined;
     out += `{{${span.expression.text}}}${span.literal.text}`;
   }
   return out;
@@ -214,11 +228,11 @@ function templateText(node: ts.Node): string | undefined {
 function literalConsts(file: ts.SourceFile): Map<string, string> {
   const out = new Map<string, string>();
   const visit = (node: ts.Node) => {
-    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer && ts.isStringLiteralLike(node.initializer)
-      && ts.isVariableDeclarationList(node.parent) && (node.parent.flags & ts.NodeFlags.Const)) {
+    if (TS.isVariableDeclaration(node) && TS.isIdentifier(node.name) && node.initializer && TS.isStringLiteralLike(node.initializer)
+      && TS.isVariableDeclarationList(node.parent) && (node.parent.flags & TS.NodeFlags.Const)) {
       out.set(node.name.text, node.initializer.text);
     }
-    ts.forEachChild(node, visit);
+    TS.forEachChild(node, visit);
   };
   visit(file);
   return out;
@@ -232,12 +246,12 @@ function literalConsts(file: ts.SourceFile): Map<string, string> {
 function envConsts(file: ts.SourceFile): Map<string, string> {
   const out = new Map<string, string>();
   const visit = (node: ts.Node) => {
-    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer
-      && ts.isVariableDeclarationList(node.parent) && (node.parent.flags & ts.NodeFlags.Const)) {
+    if (TS.isVariableDeclaration(node) && TS.isIdentifier(node.name) && node.initializer
+      && TS.isVariableDeclarationList(node.parent) && (node.parent.flags & TS.NodeFlags.Const)) {
       const env = envVariable(node.initializer);
       if (env) out.set(node.name.text, env);
     }
-    ts.forEachChild(node, visit);
+    TS.forEachChild(node, visit);
   };
   visit(file);
   return out;
@@ -309,10 +323,10 @@ export interface TextMatch {
 
 function textMatch(node: ts.Node | undefined): TextMatch | undefined {
   if (!node) return undefined;
-  if (ts.isStringLiteralLike(node)) return { source: node.text, regex: false, flags: '' };
+  if (TS.isStringLiteralLike(node)) return { source: node.text, regex: false, flags: '' };
   const templated = templateText(node);
   if (templated !== undefined) return { source: templated, regex: false, flags: '' };
-  if (ts.isRegularExpressionLiteral(node)) {
+  if (TS.isRegularExpressionLiteral(node)) {
     // getText() is the literal as written, e.g. `/^No$/i`.
     const raw = node.getText();
     const close = raw.lastIndexOf('/');
@@ -326,16 +340,16 @@ function textMatch(node: ts.Node | undefined): TextMatch | undefined {
  * Only literal properties are useful; a computed name can't be known statically.
  */
 function readOptions(node: ts.Node | undefined): { name?: TextMatch; exact?: boolean } {
-  if (!node || !ts.isObjectLiteralExpression(node)) return {};
+  if (!node || !TS.isObjectLiteralExpression(node)) return {};
   const out: { name?: TextMatch; exact?: boolean } = {};
   for (const prop of node.properties) {
-    if (!ts.isPropertyAssignment(prop) || !ts.isIdentifier(prop.name)) continue;
+    if (!TS.isPropertyAssignment(prop) || !TS.isIdentifier(prop.name)) continue;
     if (prop.name.text === 'name') {
       const match = textMatch(prop.initializer);
       if (match !== undefined) out.name = match;
     }
     if (prop.name.text === 'exact') {
-      out.exact = prop.initializer.kind === ts.SyntaxKind.TrueKeyword;
+      out.exact = prop.initializer.kind === TS.SyntaxKind.TrueKeyword;
     }
   }
   return out;
@@ -355,9 +369,9 @@ function readOptions(node: ts.Node | undefined): { name?: TextMatch; exact?: boo
  * the IR, so they are reported instead of quietly ignored.
  */
 function readFilter(node: ts.Node | undefined): { hasText?: TextMatch; unsupported?: string } {
-  if (!node || !ts.isObjectLiteralExpression(node)) return {};
+  if (!node || !TS.isObjectLiteralExpression(node)) return {};
   for (const prop of node.properties) {
-    if (!ts.isPropertyAssignment(prop) || !ts.isIdentifier(prop.name)) continue;
+    if (!TS.isPropertyAssignment(prop) || !TS.isIdentifier(prop.name)) continue;
     const key = prop.name.text;
     if (key === 'hasText') {
       const match = textMatch(prop.initializer);
@@ -412,7 +426,7 @@ function locatorBit(method: string, args: readonly ts.Expression[]): LocatorBit 
     case 'last':
       return { nth: -1 };
     case 'nth': {
-      const n = first && ts.isNumericLiteral(first) ? Number(first.text) : undefined;
+      const n = first && TS.isNumericLiteral(first) ? Number(first.text) : undefined;
       return n !== undefined ? { nth: n } : undefined;
     }
     // NOT a no-op — see readFilter. This is what narrows `locator('label')`
@@ -445,8 +459,8 @@ function readArgument(arg: ts.Expression | undefined, consts: ReadonlyMap<string
   const literal = text(arg) ?? templateText(arg);
   if (literal !== undefined) return { value: literal };
   // `fill(member)` with `const member = 'Ada'` in the script: a variable, defaulting to that.
-  if (ts.isIdentifier(arg) && consts.has(arg.text) && VAR_NAME.test(arg.text)) return { value: `{{${arg.text}}}` };
-  if (ts.isIdentifier(arg) && envOf.has(arg.text)) return { valueRef: `ENV.${envOf.get(arg.text)}` };
+  if (TS.isIdentifier(arg) && consts.has(arg.text) && VAR_NAME.test(arg.text)) return { value: `{{${arg.text}}}` };
+  if (TS.isIdentifier(arg) && envOf.has(arg.text)) return { valueRef: `ENV.${envOf.get(arg.text)}` };
 
   // A script reading its own environment — what an agent's script usually
   // does for a password. Every spelling of it becomes ENV.<NAME>, whose value
@@ -454,10 +468,10 @@ function readArgument(arg: ts.Expression | undefined, consts: ReadonlyMap<string
   const env = envVariable(arg);
   if (env) return { valueRef: `ENV.${env}` };
 
-  if (ts.isPropertyAccessExpression(arg) || ts.isIdentifier(arg)) {
+  if (TS.isPropertyAccessExpression(arg) || TS.isIdentifier(arg)) {
     return { valueRef: arg.getText() };
   }
-  if (ts.isTemplateExpression(arg)) return { valueRef: arg.getText() };
+  if (TS.isTemplateExpression(arg)) return { valueRef: arg.getText() };
   return { valueRef: arg.getText().slice(0, 80) };
 }
 
@@ -484,17 +498,17 @@ const IGNORABLE_OPTIONS = new Set(['timeout', 'noWaitAfter', 'delay', 'trial', '
  */
 function readActionOptions(arg: ts.Expression | undefined, method: string): { force?: true; unsupported: string[] } {
   if (!arg) return { unsupported: [] };
-  if (!ts.isObjectLiteralExpression(arg)) return { unsupported: [`${method}() options that aren't written inline`] };
+  if (!TS.isObjectLiteralExpression(arg)) return { unsupported: [`${method}() options that aren't written inline`] };
   const out: { force?: true; unsupported: string[] } = { unsupported: [] };
   for (const prop of arg.properties) {
-    const key = prop.name && (ts.isIdentifier(prop.name) || ts.isStringLiteral(prop.name)) ? prop.name.text : undefined;
-    if (!key || !ts.isPropertyAssignment(prop)) {
+    const key = prop.name && (TS.isIdentifier(prop.name) || TS.isStringLiteral(prop.name)) ? prop.name.text : undefined;
+    if (!key || !TS.isPropertyAssignment(prop)) {
       out.unsupported.push(`${method}() options that aren't plain properties`);
       continue;
     }
     if (key === 'force') {
-      if (prop.initializer.kind === ts.SyntaxKind.TrueKeyword) out.force = true;
-      else if (prop.initializer.kind !== ts.SyntaxKind.FalseKeyword) out.unsupported.push(`${method}({ force }) with a non-literal value`);
+      if (prop.initializer.kind === TS.SyntaxKind.TrueKeyword) out.force = true;
+      else if (prop.initializer.kind !== TS.SyntaxKind.FalseKeyword) out.unsupported.push(`${method}({ force }) with a non-literal value`);
     } else if (!IGNORABLE_OPTIONS.has(key)) {
       out.unsupported.push(`${method}({ ${key} })`);
     }
@@ -507,9 +521,9 @@ function readActionOptions(arg: ts.Expression | undefined, method: string): { fo
  * Replay's selectOption(string) matches an option's value or its label.
  */
 function selectedOption(arg: ts.Expression | undefined): string | undefined {
-  if (!arg || !ts.isObjectLiteralExpression(arg) || arg.properties.length !== 1) return undefined;
+  if (!arg || !TS.isObjectLiteralExpression(arg) || arg.properties.length !== 1) return undefined;
   const prop = arg.properties[0]!;
-  if (!ts.isPropertyAssignment(prop) || !ts.isIdentifier(prop.name)) return undefined;
+  if (!TS.isPropertyAssignment(prop) || !TS.isIdentifier(prop.name)) return undefined;
   if (prop.name.text !== 'label' && prop.name.text !== 'value') return undefined;
   return text(prop.initializer) ?? templateText(prop.initializer);
 }
@@ -518,13 +532,13 @@ function selectedOption(arg: ts.Expression | undefined): string | undefined {
 function envVariable(arg: ts.Expression): string | undefined {
   let e: ts.Expression = arg;
   while (true) {
-    if (ts.isNonNullExpression(e) || ts.isParenthesizedExpression(e) || ts.isAsExpression(e)) e = e.expression;
-    else if (ts.isBinaryExpression(e) && (e.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken || e.operatorToken.kind === ts.SyntaxKind.BarBarToken)) e = e.left;
+    if (TS.isNonNullExpression(e) || TS.isParenthesizedExpression(e) || TS.isAsExpression(e)) e = e.expression;
+    else if (TS.isBinaryExpression(e) && (e.operatorToken.kind === TS.SyntaxKind.QuestionQuestionToken || e.operatorToken.kind === TS.SyntaxKind.BarBarToken)) e = e.left;
     else break;
   }
-  const isProcessEnv = (x: ts.Expression) => ts.isPropertyAccessExpression(x) && x.name.text === 'env' && ts.isIdentifier(x.expression) && x.expression.text === 'process';
-  if (ts.isPropertyAccessExpression(e) && isProcessEnv(e.expression)) return e.name.text;
-  if (ts.isElementAccessExpression(e) && isProcessEnv(e.expression) && ts.isStringLiteralLike(e.argumentExpression)) return e.argumentExpression.text;
+  const isProcessEnv = (x: ts.Expression) => TS.isPropertyAccessExpression(x) && x.name.text === 'env' && TS.isIdentifier(x.expression) && x.expression.text === 'process';
+  if (TS.isPropertyAccessExpression(e) && isProcessEnv(e.expression)) return e.name.text;
+  if (TS.isElementAccessExpression(e) && isProcessEnv(e.expression) && TS.isStringLiteralLike(e.argumentExpression)) return e.argumentExpression.text;
   return undefined;
 }
 
@@ -554,7 +568,7 @@ function readTarget(expr: ts.Expression): Target {
   const bits: LocatorBit[] = [];
   let cursor = expr;
   let unknown: string | undefined;
-  while (ts.isCallExpression(cursor) && ts.isPropertyAccessExpression(cursor.expression)) {
+  while (TS.isCallExpression(cursor) && TS.isPropertyAccessExpression(cursor.expression)) {
     const bit = locatorBit(cursor.expression.name.text, cursor.arguments);
     if (!bit) unknown ??= cursor.expression.name.text;
     else bits.unshift(bit);
@@ -657,19 +671,19 @@ function hintsOf(t: Target, extra: Record<string, unknown> = {}): { hints?: Reco
  * `poll` is reported as its own kind: it takes a function, not a locator.
  */
 function expectCall(node: ts.CallExpression): { matcher: string; negated: boolean; subject?: ts.Expression; flavour: string } | undefined {
-  if (!ts.isPropertyAccessExpression(node.expression)) return undefined;
+  if (!TS.isPropertyAccessExpression(node.expression)) return undefined;
   const matcher = node.expression.name.text;
   let recv = node.expression.expression;
   let negated = false;
-  if (ts.isPropertyAccessExpression(recv) && recv.name.text === 'not') {
+  if (TS.isPropertyAccessExpression(recv) && recv.name.text === 'not') {
     negated = true;
     recv = recv.expression;
   }
-  if (!ts.isCallExpression(recv)) return undefined;
+  if (!TS.isCallExpression(recv)) return undefined;
   const callee = recv.expression;
-  const flavour = ts.isIdentifier(callee) && callee.text === 'expect'
+  const flavour = TS.isIdentifier(callee) && callee.text === 'expect'
     ? 'expect'
-    : ts.isPropertyAccessExpression(callee) && ts.isIdentifier(callee.expression) && callee.expression.text === 'expect'
+    : TS.isPropertyAccessExpression(callee) && TS.isIdentifier(callee.expression) && callee.expression.text === 'expect'
       ? `expect.${callee.name.text}`
       : undefined;
   if (!flavour) return undefined;
@@ -683,8 +697,8 @@ const WAIT_METHODS = new Set(['waitForURL', 'waitForSelector', 'waitForLoadState
 const WAIT_ACTIONS = new Set(['wait_url', 'wait_text', 'wait_response', 'assert', 'snapshot']);
 
 const isWaitCall = (e: ts.Expression): boolean => {
-  const x = ts.isAwaitExpression(e) ? e.expression : e;
-  return ts.isCallExpression(x) && ts.isPropertyAccessExpression(x.expression) && WAIT_METHODS.has(x.expression.name.text);
+  const x = TS.isAwaitExpression(e) ? e.expression : e;
+  return TS.isCallExpression(x) && TS.isPropertyAccessExpression(x.expression) && WAIT_METHODS.has(x.expression.name.text);
 };
 
 export async function parseScript(
@@ -700,18 +714,19 @@ export async function parseScript(
  * as an agent explored, pasted together, no test wrapper needed. `filePath`
  * names where it came from, and is where upload paths are looked up from.
  */
-export function parseScriptSource(
+export async function parseScriptSource(
   source: string,
   filePath: string,
   appSlug: string,
   fallbackUrl?: string,
-): ParsedScript {
-  const sourceFile = ts.createSourceFile(
+): Promise<ParsedScript> {
+  await loadTypescript();
+  const sourceFile = TS.createSourceFile(
     basename(filePath),
     source,
-    ts.ScriptTarget.Latest,
+    TS.ScriptTarget.Latest,
     /* setParentNodes */ true,
-    filePath.endsWith('.js') ? ts.ScriptKind.JS : ts.ScriptKind.TS,
+    filePath.endsWith('.js') ? TS.ScriptKind.JS : TS.ScriptKind.TS,
   );
 
   const events: RawEvent[] = [];
@@ -794,7 +809,7 @@ export function parseScriptSource(
           const hint = t.merged.name?.source || t.merged.testId || t.merged.css || 'field';
           valued = redactValue(hint, match.source, undefined, [t.merged.name?.source, t.merged.css, t.merged.testId].filter(Boolean).join(' '));
         }
-      } else if (arg && !ts.isArrayLiteralExpression(arg)) {
+      } else if (arg && !TS.isArrayLiteralExpression(arg)) {
         valued = readArgument(arg, consts, fromEnv);
       } else {
         return drop(`${kind} check with no single expected value, not kept`, node);
@@ -855,14 +870,14 @@ export function parseScriptSource(
   };
 
   const visit = (node: ts.Node): void => {
-    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer && ts.isCallExpression(node.initializer)
-      && ts.isPropertyAccessExpression(node.initializer.expression) && node.initializer.expression.name.text === 'waitForResponse') {
+    if (TS.isVariableDeclaration(node) && TS.isIdentifier(node.name) && node.initializer && TS.isCallExpression(node.initializer)
+      && TS.isPropertyAccessExpression(node.initializer.expression) && node.initializer.expression.name.text === 'waitForResponse') {
       deferred.set(node.name.text, { call: node.initializer, at: events.length });
       return;
     }
     // `expect((await (await response5).json())?.items?.[0]?.id).toBe(3)` — how
     // `emit` checks a field of the answer: the wait, with the check on it.
-    if (ts.isExpressionStatement(node)) {
+    if (TS.isExpressionStatement(node)) {
       const m = node.getText().match(/^expect\(\(await \(await (\w+)\)\.json\(\)\)((?:\?\.(?:\w+|\[\d+\]))+)\)\.(toBe|toBeGreaterThan|toBeDefined)\(([^)]*)\);?$/);
       const kept = m && deferred.get(m[1]!);
       if (m && kept) {
@@ -875,7 +890,7 @@ export function parseScriptSource(
         return;
       }
     }
-    if (ts.isAwaitExpression(node) && ts.isIdentifier(node.expression) && deferred.has(node.expression.text)) {
+    if (TS.isAwaitExpression(node) && TS.isIdentifier(node.expression) && deferred.has(node.expression.text)) {
       const { call, at } = deferred.get(node.expression.text)!;
       deferred.delete(node.expression.text);
       pushWaitResponse(call.arguments[0], call, { ...timeoutHint(call.arguments[1]), ...sinceHint(at) });
@@ -886,8 +901,8 @@ export function parseScriptSource(
     // first but happens after the click it waits on. Replay is sequential, so
     // the actions go first and the waits after them.
     if (
-      ts.isArrayLiteralExpression(node) &&
-      ts.isCallExpression(node.parent) &&
+      TS.isArrayLiteralExpression(node) &&
+      TS.isCallExpression(node.parent) &&
       /^Promise\.(all|allSettled|race)$/.test(node.parent.expression.getText()) &&
       node.elements.some(isWaitCall)
     ) {
@@ -903,17 +918,17 @@ export function parseScriptSource(
     // neither reaches the page-rooted walker below, and both were silently
     // dropped. They are the most valuable thing in the file for this purpose:
     // somebody decided, by hand, exactly where a picture is worth taking.
-    if (ts.isCallExpression(node)) {
-      const callee = ts.isPropertyAccessExpression(node.expression)
+    if (TS.isCallExpression(node)) {
+      const callee = TS.isPropertyAccessExpression(node.expression)
         ? node.expression.name.text
-        : ts.isIdentifier(node.expression)
+        : TS.isIdentifier(node.expression)
           ? node.expression.text
           : undefined;
 
       // A PERSON'S STEP: `human('Approve the visit in the provider portal',
       // { untilText: 'Visit accepted' })`. Not Playwright — a marker an agent
       // writes where it had to ask someone. Read, never run.
-      if (callee === 'human' && ts.isIdentifier(node.expression)) {
+      if (callee === 'human' && TS.isIdentifier(node.expression)) {
         const instruction = node.arguments[0] ? text(node.arguments[0]) : undefined;
         if (!instruction) {
           warnings.push(`human() needs what the person must do, as a literal string: ${snippet(node)}`);
@@ -966,7 +981,7 @@ export function parseScriptSource(
       }
     }
 
-    if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression)) {
+    if (TS.isCallExpression(node) && TS.isPropertyAccessExpression(node.expression)) {
       const method = node.expression.name.text;
       const action = ACTIONS[method];
 
@@ -1069,8 +1084,8 @@ export function parseScriptSource(
               const first = node.arguments[0];
               const option = method === 'selectOption' ? selectedOption(first) : undefined;
               if (option !== undefined) raw = { value: option };
-              else if (first && (ts.isObjectLiteralExpression(first) || ts.isArrayLiteralExpression(first))) {
-                warnings.push(`${method}() with ${ts.isArrayLiteralExpression(first) ? 'several values' : 'an options object'} cannot be represented: ${snippet(node)}`);
+              else if (first && (TS.isObjectLiteralExpression(first) || TS.isArrayLiteralExpression(first))) {
+                warnings.push(`${method}() with ${TS.isArrayLiteralExpression(first) ? 'several values' : 'an options object'} cannot be represented: ${snippet(node)}`);
               } else raw = readArgument(first, consts, fromEnv);
             }
             const fieldHint = merged.name?.source || merged.testId || merged.css || 'field';
@@ -1107,7 +1122,7 @@ export function parseScriptSource(
         }
       }
     }
-    ts.forEachChild(node, visit);
+    TS.forEachChild(node, visit);
   };
 
   visit(sourceFile);
@@ -1139,11 +1154,11 @@ function responseWaitFrom(arg: ts.Expression | undefined): { check?: Record<stri
   if (!arg) return { why: 'waitForResponse() with nothing to wait for' };
   const literal = text(arg);
   if (literal) return { check: { url: literal } };
-  if (ts.isRegularExpressionLiteral(arg)) {
+  if (TS.isRegularExpressionLiteral(arg)) {
     const match = textMatch(arg);
     if (match?.regex) return { check: { url: match.source, urlRegex: true, urlFlags: match.flags } };
   }
-  if (!ts.isArrowFunction(arg) && !ts.isFunctionExpression(arg)) return { why: 'waitForResponse() with a predicate held in a variable' };
+  if (!TS.isArrowFunction(arg) && !TS.isFunctionExpression(arg)) return { why: 'waitForResponse() with a predicate held in a variable' };
   const body = arg.body.getText();
   const url = body.match(/\.url\(\)\s*(?:\.(?:includes|endsWith|startsWith)\(\s*|===?\s*)['"`]([^'"`]+)['"`]/)?.[1];
   // `/\/api\/visits/i.test(r.url())` — the shape `emit` writes for a regex or a glob.
@@ -1163,21 +1178,21 @@ function responseWaitFrom(arg: ts.Expression | undefined): { check?: Record<stri
 function readUntil(node: ts.Node | undefined): { url?: string; text?: string; response?: unknown; unsupported: string[] } {
   const out: { url?: string; text?: string; response?: unknown; unsupported: string[] } = { unsupported: [] };
   if (!node) return out;
-  if (!ts.isObjectLiteralExpression(node)) return { unsupported: ['options not written inline'] };
+  if (!TS.isObjectLiteralExpression(node)) return { unsupported: ['options not written inline'] };
   for (const prop of node.properties) {
-    const key = prop.name && ts.isIdentifier(prop.name) ? prop.name.text : '?';
-    const value = ts.isPropertyAssignment(prop) ? text(prop.initializer) : undefined;
+    const key = prop.name && TS.isIdentifier(prop.name) ? prop.name.text : '?';
+    const value = TS.isPropertyAssignment(prop) ? text(prop.initializer) : undefined;
     if (key === 'untilUrl' && value) out.url = value;
     else if (key === 'untilText' && value) out.text = value;
     else if (key === 'untilResponse' && value) out.response = value;
-    else if (key === 'untilResponse' && ts.isPropertyAssignment(prop) && ts.isObjectLiteralExpression(prop.initializer)) {
+    else if (key === 'untilResponse' && TS.isPropertyAssignment(prop) && TS.isObjectLiteralExpression(prop.initializer)) {
       // { url, method, status, field, equals | above } — literal values only.
       const o: Record<string, unknown> = {};
       for (const q of prop.initializer.properties) {
-        if (!ts.isPropertyAssignment(q) || !ts.isIdentifier(q.name)) continue;
+        if (!TS.isPropertyAssignment(q) || !TS.isIdentifier(q.name)) continue;
         const v = q.initializer;
-        o[q.name.text] = ts.isNumericLiteral(v) ? Number(v.text)
-          : v.kind === ts.SyntaxKind.TrueKeyword ? true : v.kind === ts.SyntaxKind.FalseKeyword ? false : text(v);
+        o[q.name.text] = TS.isNumericLiteral(v) ? Number(v.text)
+          : v.kind === TS.SyntaxKind.TrueKeyword ? true : v.kind === TS.SyntaxKind.FalseKeyword ? false : text(v);
       }
       if (typeof o.url === 'string') out.response = o;
       else out.unsupported.push('untilResponse without a literal url');
@@ -1191,9 +1206,9 @@ function readUntil(node: ts.Node | undefined): { url?: string; text?: string; re
  * replay reads to let this one step wait longer than the rest.
  */
 function timeoutHint(node: ts.Node | undefined): { timeoutMs?: number } {
-  if (!node || !ts.isObjectLiteralExpression(node)) return {};
+  if (!node || !TS.isObjectLiteralExpression(node)) return {};
   for (const prop of node.properties) {
-    if (ts.isPropertyAssignment(prop) && ts.isIdentifier(prop.name) && prop.name.text === 'timeout' && ts.isNumericLiteral(prop.initializer)) {
+    if (TS.isPropertyAssignment(prop) && TS.isIdentifier(prop.name) && prop.name.text === 'timeout' && TS.isNumericLiteral(prop.initializer)) {
       const ms = Number(prop.initializer.text.replace(/_/g, ''));
       if (ms > 0) return { timeoutMs: ms };
     }
@@ -1203,9 +1218,9 @@ function timeoutHint(node: ts.Node | undefined): { timeoutMs?: number } {
 
 /** `{ state: 'hidden' }` → 'hidden'. */
 function readState(node: ts.Node | undefined): string | undefined {
-  if (!node || !ts.isObjectLiteralExpression(node)) return undefined;
+  if (!node || !TS.isObjectLiteralExpression(node)) return undefined;
   for (const prop of node.properties) {
-    if (ts.isPropertyAssignment(prop) && ts.isIdentifier(prop.name) && prop.name.text === 'state') return text(prop.initializer);
+    if (TS.isPropertyAssignment(prop) && TS.isIdentifier(prop.name) && prop.name.text === 'state') return text(prop.initializer);
   }
   return undefined;
 }

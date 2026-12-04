@@ -1,12 +1,14 @@
 /**
- * Loading a database's driver, and installing it the first time it's needed.
+ * Loading a database's driver (or the TypeScript reader), and installing it the
+ * first time it's needed.
  *
  * Understudy ships with SQLite's (built into Node). MongoDB, Postgres,
  * MySQL/MariaDB, SQL Server and Oracle each need a driver most users never
- * will, so they aren't installed with it. The first time a database needs one, it is installed into
+ * will, so they aren't installed with it — nor is `typescript` (23 MB), which only
+ * reading a Playwright script needs. The first time a database needs one, it is installed into
  * ~/.understudy/drivers (no sudo, nothing global) and loaded from there.
  *
- * Only these five packages, and only the versions Understudy's package.json
+ * Only these six packages, and only the versions Understudy's package.json
  * names — never a package or version from a setting. It says what it installs.
  * UNDERSTUDY_NO_INSTALL=1 turns this off: a missing driver then stops with the
  * command to install it yourself.
@@ -22,7 +24,7 @@ import { promisify } from 'node:util';
 import { HOME } from './settings.js';
 
 /** The drivers there are, by package. */
-const DRIVERS = ['mongodb', 'pg', 'mysql2', 'mssql', 'oracledb'] as const;
+const DRIVERS = ['mongodb', 'pg', 'mysql2', 'mssql', 'oracledb', 'typescript'] as const;
 
 export const DRIVERS_DIR = () => join(HOME, 'drivers');
 
@@ -49,12 +51,12 @@ async function fromDrivers<T>(pkg: string): Promise<T | undefined> {
 
 /** npm install the driver into ~/.understudy/drivers. */
 export async function installDriver(name: string): Promise<void> {
-  if (!(DRIVERS as readonly string[]).includes(name)) throw new Error(`${name} is not a database driver Understudy installs`);
+  if (!(DRIVERS as readonly string[]).includes(name)) throw new Error(`${name} is not a package Understudy installs`);
   const spec = `${name}@${wantedRange(name)}`;
   const dir = DRIVERS_DIR();
   await mkdir(dir, { recursive: true });
   // stderr: stdout is the MCP server's channel to the agent.
-  console.error(`understudy: installing the database driver ${spec} into ${dir} (once)…`);
+  console.error(`understudy: installing ${spec} into ${dir} (once)…`);
   try {
     await promisify(execFile)('npm', ['install', '--prefix', dir, '--no-audit', '--no-fund', '--omit=dev', '--loglevel=error', spec], {
       shell: process.platform === 'win32', // npm is npm.cmd there
@@ -71,7 +73,7 @@ export async function installDriver(name: string): Promise<void> {
  * from ~/.understudy/drivers — installing it there first, unless
  * UNDERSTUDY_NO_INSTALL is set.
  */
-export async function driverModule<T>(pkg: string, what: string): Promise<T> {
+export async function driverModule<T>(pkg: string, what: string, reason?: string): Promise<T> {
   const name = pkg.split('/')[0]!;
   try {
     return (await import(pkg)) as T;
@@ -81,7 +83,7 @@ export async function driverModule<T>(pkg: string, what: string): Promise<T> {
   const found = await fromDrivers<T>(pkg);
   if (found) return found;
   if (process.env.UNDERSTUDY_NO_INSTALL?.trim()) {
-    throw new Error(`UNDERSTUDY_DB is ${what}, which needs its driver: npm install -g ${name} (UNDERSTUDY_NO_INSTALL is set, so Understudy won't install it)`);
+    throw new Error(`${reason ?? `UNDERSTUDY_DB is ${what}, which needs its driver`}: npm install -g ${name} (UNDERSTUDY_NO_INSTALL is set, so Understudy won't install it)`);
   }
   await installDriver(name);
   const installed = await fromDrivers<T>(pkg);

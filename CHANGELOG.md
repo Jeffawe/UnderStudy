@@ -36,6 +36,11 @@ What changed in each release of `@jeffawe/understudy`. Newest first.
   carry on: they install the driver on first use (`UNDERSTUDY_NO_INSTALL=1`
   stops that; run `npm install -g mongodb` yourself).
   `bson` (the `ObjectId` every database uses for ids) stays.
+- **`typescript` isn't installed with Understudy either.** Only reading a
+  Playwright script needs it (`import`, and `understudy_save` with `script` or
+  `code`), so it installs into `~/.understudy/drivers` the first time one is
+  read (needs the network, a few seconds, once; `UNDERSTUDY_NO_INSTALL=1`
+  stops it). Together with MongoDB, a default install is 49 MB, not 78.
 - An unproven flow needs a clearly better match (0.05) to rank above a proven
   one in recall, not just a tie.
 - A session's `select` step says what it picked (`selected`).

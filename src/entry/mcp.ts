@@ -394,7 +394,7 @@ server.registerTool('understudy_save', {
     // Inline code has no file: uploads are looked up from where the server runs.
     const parsed = a.script
       ? await parseScript(a.script, a.app, base)
-      : parseScriptSource(a.code!, join(process.cwd(), 'inline-code.ts'), a.app, base);
+      : await parseScriptSource(a.code!, join(process.cwd(), 'inline-code.ts'), a.app, base);
     if (!parsed.recording.events.length) throw new Error(`no Playwright actions found in ${a.script ?? 'the code'} — expected calls like page.getByRole(...).click()`);
     if (parsed.warnings.length) throw new Error(`these calls in the script can't be replayed, so it wasn't kept — rewrite them as plain Playwright actions:\n- ${parsed.warnings.slice(0, 10).join('\n- ')}`);
     rec = parsed.recording;
