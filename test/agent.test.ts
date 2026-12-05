@@ -124,7 +124,7 @@ test('build: a gap no known step crosses is refused, saying where each side is; 
   const now = new Date();
   await flows.insertOne({
     app: 'shop', slug: 'reorder', title: 'Reorder', intent: 'reorder', kind: 'segment', preconditions: ['authenticated'],
-    outcome: '', destructive: false, corrections: [], recording: 'x', startUrl: `${shop.url}orders/1`, requiresSession: false,
+    outcome: '', destructive: false, recording: 'x', startUrl: `${shop.url}orders/1`, requiresSession: false,
     startState: '/orders/:id#00000000', steps: [{ id: 'r1', action: 'click', role: 'button', name: 'Again', url: `${shop.url}orders/1`, resolution: 'accname' }],
     searchText: 'reorder', createdAt: now, updatedAt: now,
   });

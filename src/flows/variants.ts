@@ -51,7 +51,7 @@ export function flowKey(app: string, slug: string, variant?: string) {
   return at > 0 ? { app, slug: name, variant: name.slice(at + 1) } : { app, slug: name, variant: { $exists: false as const } };
 }
 
-/** Main flows only — for anything shared across versions (segments, calibration). */
+/** Main flows only — for anything shared across versions (segments). */
 export const MAIN = { variant: { $exists: false as const } };
 
 /**
@@ -126,7 +126,7 @@ export async function promoteVariant(app: string, named: string, variant: string
     { upsert: true },
   );
   await flows.deleteOne({ _id: _id! });
-  // Imported here: extend.ts resolves flows through this module.
+  // Imported here: parts.ts resolves flows through this module.
   await (await import('./parts.js')).markUsersUnproven(app, slug);
   const segments = main ? await flows.find({ app, kind: 'segment', 'from.flow': slug, ...MAIN }, { projection: { slug: 1 } }).toArray() : [];
   return { flow: slug, variant, replaced: Boolean(main), staleSegments: segments.map((s) => s.slug) };
@@ -181,7 +181,7 @@ export async function dropVariant(app: string, named: string, variant: string): 
   const { flows } = await collections();
   const { deletedCount } = await flows.deleteOne(flowKey(app, slug, variant));
   if (!deletedCount) throw new Error(`no variant "${variant}" of '${slug}' for app '${app}'`);
-  // That variant's flows that extend this one now extend the main flow.
+  // Flows built from this copy now read the main flow, so they must be proven again.
   await (await import('./parts.js')).markUsersUnproven(app, slug);
   return { flow: slug, variant, dropped: true };
 }

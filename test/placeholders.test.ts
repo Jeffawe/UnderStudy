@@ -31,7 +31,7 @@ function flow(app: string, slug: string, steps: Step[]): Flow {
   const now = new Date();
   return {
     app, slug, title: slug, intent: slug, kind: 'recording', preconditions: [], outcome: '', destructive: false,
-    corrections: [], recording: 'x', startUrl: url, requiresSession: false, searchText: slug, createdAt: now, updatedAt: now,
+    recording: 'x', startUrl: url, requiresSession: false, searchText: slug, createdAt: now, updatedAt: now,
     steps: [{ action: 'goto', value: url, url, resolution: 'synthesized' }, ...steps],
   };
 }

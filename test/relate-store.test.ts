@@ -35,7 +35,7 @@ const cli = (...args: string[]) => execFileSync(process.execPath, ['--import', T
 
 const now = new Date('2026-12-03T10:00:00Z');
 const flow = (slug: string, more: object = {}) => ({
-  app: 'shop', slug, title: slug, intent: slug, kind: 'recording' as const, preconditions: [], outcome: '', destructive: false, corrections: [],
+  app: 'shop', slug, title: slug, intent: slug, kind: 'recording' as const, preconditions: [], outcome: '', destructive: false,
   recording: 'r', startUrl: 'https://shop.test/', requiresSession: false, steps: [{ action: 'goto', value: 'https://shop.test/', url: 'https://shop.test/' }],
   searchText: slug, createdAt: now, updatedAt: now, ...more,
 });

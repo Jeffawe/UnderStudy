@@ -16,7 +16,7 @@ import { overridesOf, varsInText, varsOf } from '../core/vars.js';
 import { replay, type ReplayOptions, type ReplayResult, type StuckStep } from '../core/replay.js';
 import { foldLessons, lessonMatcher } from '../memory/notes.js';
 import { valuesFromEnv, valueEnvNames, reloadEnvFiles, writableEnvFile } from '../store/settings.js';
-import { handlersFor, timeoutFor } from '../store/app-settings.js';
+import { timeoutFor } from '../store/app-settings.js';
 import { defined } from '../core/defined.js';
 
 export type { StuckStep };
@@ -144,7 +144,7 @@ export async function execute(recording: RawRecording, opts: ExecuteOptions = {}
   const vars = overridesOf(used, recording.vars, values);
   const replayed = Object.keys(vars).length ? unexpectFrom(recording, Object.keys(vars)) : recording;
   const result = await replay(replayed, defined({
-    values, timeoutMs, storageState, headless: !headed, onHuman: opts.onHuman, endChecks: opts.endChecks, handlers: await handlersFor(app),
+    values, timeoutMs, storageState, headless: !headed, onHuman: opts.onHuman, endChecks: opts.endChecks,
     onStuck: headed ? opts.onStuck : undefined, stopBefore: opts.stopBefore,
     // The app's lessons, read once for the whole run.
     lessonsFor: opts.useLessons ? await lessonMatcher(app) : undefined,

@@ -187,8 +187,6 @@ export interface Recall {
   why: string;
   flows: FlowMatch[];
   notes: NoteMatch[];
-  /** Matching by meaning: the cutoffs the verdict used, and where they came from. */
-  cutoffs?: Cutoffs & { source: CutoffSource };
   /** When the best flow is a variant's copy: how its steps differ from the main flow's. */
   differsFromMain?: string[];
   /** The best flow's pages, seen looking different since it last passed. */
@@ -205,8 +203,8 @@ export interface Recall {
  * them is how far the top match is ahead of the runner-up.
  *
  * Other models score on other scales (mxbai-embed-large puts unrelated goals
- * at 0.72–0.80), so `understudy calibrate` fits these per app and model, and
- * recall uses the fitted ones when there are any (see cutoffsFor).
+ * at 0.72–0.80), so with another model a match by meaning is never "known":
+ * recall lists the closest flows and the agent picks one by name.
  */
 export const MEANING: Cutoffs = {
   /** At or above this, the top flow is the answer. */
@@ -221,8 +219,7 @@ export const MEANING: Cutoffs = {
 export const WORDS: Cutoffs = { strong: 1, good: 0.6, margin: 0.2 };
 
 /**
- * Pure: is the top flow the answer? The whole rule, in one place — judge
- * explains it, calibrate fits it. With only one flow there's no runner-up to
+ * Pure: is the top flow the answer? The whole rule, in one place. With only one flow there's no runner-up to
  * beat, so only a strong match counts.
  */
 export function isKnown(top: number, second: number | undefined, rule: Cutoffs): boolean {
@@ -245,22 +242,6 @@ export function judge(scores: number[], rule: Cutoffs): { verdict: Verdict; why:
   }
   return { verdict: 'unknown', why: `nothing matches well (best ${f(top)})` };
 }
-
-/**
- * Which cutoffs recall uses with this model: fitted for this app; else fitted
- * for another app with the same model (better than another model's numbers);
- * else the built-in ones, which were set for voyage-4-lite.
- */
-export async function cutoffsFor(app: string, cfg: Pick<EmbedderConfig, 'model' | 'dims'>): Promise<Cutoffs & { source: CutoffSource }> {
-  const { apps } = await collections();
-  const same = { 'cutoffs.model': cfg.model, 'cutoffs.dims': cfg.dims };
-  const own = await apps.findOne({ slug: app, ...same }, { projection: { cutoffs: 1 } });
-  const fitted = own?.cutoffs ?? (await apps.findOne(same, { sort: { 'cutoffs.fittedAt': -1 }, projection: { cutoffs: 1 } }))?.cutoffs;
-  if (fitted) return { strong: fitted.strong, good: fitted.good, margin: fitted.margin, source: own ? 'this app' : 'another app' };
-  return { ...MEANING, source: cfg.model === VOYAGE_DEFAULT.model ? 'built-in' : 'uncalibrated' };
-}
-
-export type CutoffSource = 'this app' | 'another app' | 'built-in' | 'uncalibrated';
 
 const STOP = new Set(['a', 'an', 'the', 'to', 'my', 'of', 'for', 'and', 'in', 'on', 'as', 'i', 'me', 'it', 'is', 'with', 'at', 'up', 'out']);
 const words = (s: string) => new Set(s.toLowerCase().split(/[^a-z0-9]+/).filter((w) => w && !STOP.has(w)));
@@ -465,22 +446,20 @@ async function recallFlows(app: string, goal: string, opts: { limit?: number; va
   const cfg = embedderConfig();
   if (cfg) {
     const [vector] = await embed([goal], 'query', cfg);
-    const [flows, notes, rule] = await Promise.all([
+    const [flows, notes] = await Promise.all([
       // Extra, since other variants' copies are dropped after.
       vectorSearch<Flow>('flows', app, vector!, { limit: limit * 3 }).then((found) => pickVariant(found, variant).slice(0, limit)),
       vectorSearch<Note>('notes', app, vector!, { limit }),
-      cutoffsFor(app, cfg),
     ]);
     const matches = await withHistory(app, rank(flows.map((f) => toMatch(f, f.score))), variant);
-    const judged = judge(matches.map((m) => m.score), rule);
-    const { verdict } = judged;
+    const judged = judge(matches.map((m) => m.score), MEANING);
+    // The cutoffs were set for the default model; another scores on its own scale.
+    const tuned = cfg.model === VOYAGE_DEFAULT.model;
+    const verdict = judged.verdict === 'known' && !tuned ? 'unsure' : judged.verdict;
     let why = verdict === 'known' ? withWarnings(judged.why, matches[0]) : judged.why;
-    if (rule.source === 'uncalibrated' && matches.length) {
-      why += ` (cutoffs not fitted for ${cfg.model} — run: understudy calibrate ${app})`;
-    }
-    const { source, ...cutoffs } = rule;
+    if (!tuned && matches.length) why += ` (scores from ${cfg.model}, which recall's cutoffs weren't set for: pick a flow by name)`;
     return {
-      goal, method: 'meaning', verdict, why, flows: matches, cutoffs: { ...cutoffs, source },
+      goal, method: 'meaning', verdict, why, flows: matches,
       ...(verdict === 'known' ? { best: matches[0]! } : {}),
       notes: notes.map((n) => ({ kind: n.kind, text: n.text, score: n.score })),
     };

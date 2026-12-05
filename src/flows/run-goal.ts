@@ -18,16 +18,15 @@
 import { withDefaults } from '../core/vars.js';
 import { ObjectId } from 'bson';
 import { collections } from '../store/db.js';
-import type { Flow, Run, Step } from '../store/types.js';
+import type { Flow, Run } from '../store/types.js';
 import { recall, type FlowMatch } from '../memory/recall.js';
 import { destructiveControls } from '../memory/notes.js';
 import { commitSteps } from './destructive.js';
-import { rebase, type RawRecording } from '../core/recording.js';
 import { checkVariant, resolveFlow } from './variants.js';
 import { assemble } from './assemble.js';
-import { execute, type ExecuteOptions } from './execute.js';
-import { recordRun } from './runs.js';
-import { checkBaseUrl, entryOf, proveByRun } from './save.js';
+import type { ExecuteOptions } from './execute.js';
+import { checkBaseUrl, runFlow } from './save.js';
+import { defined } from '../core/defined.js';
 
 export interface RunRequest {
   app: string;
@@ -86,7 +85,7 @@ async function block(run: Run, why: string, detail?: unknown): Promise<RunState>
 async function choose(run: Run, named?: string): Promise<RunState> {
   const { flows } = await collections();
   if (!(await flows.countDocuments({ app: run.app }, { limit: 1 }))) {
-    return block(run, `"${run.app}" has no saved flows yet — record one (understudy_record, then understudy_save), or drive it yourself and save the script (understudy_save with code)`);
+    return block(run, `"${run.app}" has no saved flows yet — record one (understudy_session do:record, then understudy_save), or drive it yourself and save the script (understudy_save with code)`);
   }
 
   let flow: Flow | null;
@@ -131,46 +130,18 @@ async function choose(run: Run, named?: string): Promise<RunState> {
   };
 }
 
-/** The recording a run replays: the flow's steps, at the run's address. */
-async function recordingFor(run: Run): Promise<{ flow: Flow; recording: RawRecording; steps: Step[] }> {
-  const found = await resolveFlow(run.app, run.plan[0]!, run.variant);
-  if (!found) throw new Error(`'${run.plan[0]}' no longer exists`);
-  const flow = await assemble(found, run.variant);
-  const steps: Step[] = [...flow.steps];
-  // A segment cut from the middle of a recording doesn't open its own page.
-  if (steps[0]?.action !== 'goto' && steps[0]?.url) {
-    steps.unshift({ action: 'goto', value: steps[0].url, url: steps[0].url, resolution: 'synthesized' });
-  }
-  const built: RawRecording = {
-    version: 1, source: 'import', origin: `run:${flow.slug}`, appSlug: run.app,
-    startUrl: flow.startUrl, createdAt: new Date().toISOString(), hash: `run-${run._id!.toHexString()}`,
-    ...(entryOf(flow) ? { entry: entryOf(flow)! } : {}),
-    ...(flow.vars ? { vars: flow.vars } : {}),
-    events: steps.map((s, seq) => ({ ...s, seq, ts: seq })),
-  };
-  return { flow, recording: run.planning?.baseUrl ? rebase(built, run.planning.baseUrl) : built, steps };
-}
-
 /** Run a run that's ready: its flow, with lessons, the outcome on the same run document. */
 export async function runGoal(runId: string, opts: Pick<ExecuteOptions, 'values' | 'headed' | 'onHuman' | 'onStuck'> = {}) {
   const { runs } = await collections();
   const run = await runs.findOne({ _id: new ObjectId(runId) });
   if (!run || run.status !== 'planned' || !run.plan.length) throw new Error(`run ${runId} isn't ready to run (it is ${run?.status ?? 'missing'})`);
-  const { flow, recording, steps } = await recordingFor(run);
-  const start = steps.length - flow.steps.length; // 1 when a goto was added in front
-  // Up to the commit: the first step that commits something, counting facts.
-  // Not a human step — unlike proving a save, a run has someone to ask.
-  const commit = run.planning?.stopBeforeCommit && !run.planning.allowPurchases
-    ? commitSteps(withDefaults(steps, { ...recording.vars, ...opts.values }), await destructiveControls(run.app))[0]
-    : undefined;
-  const executed = await execute(recording, {
-    ...opts, useLessons: true, ...(commit ? { stopBefore: recording.events[commit.index]!.seq } : {}),
-  });
-  const recorded = await recordRun({
-    app: run.app, flow: flow.slug, plan: run.plan, goal: run.goal, mode: 'run', ...(run.variant ? { variant: run.variant } : {}),
-    result: executed.result, steps, runId: run._id!, starts: [start], ...(flow.proven === false ? { unproven: true } : {}),
-    ...(executed.vars ? { vars: executed.vars } : {}),
-  });
-  const nowProven = await proveByRun(run.app, flow.slug, executed.result, start, run.variant, executed.vars) ? [flow.slug] : [];
-  return { executed, recorded, flow: flow.slug, nowProven, ...(commit ? { commit } : {}) };
+  const flow = await resolveFlow(run.app, run.plan[0]!, run.variant);
+  if (!flow) throw new Error(`'${run.plan[0]}' no longer exists`);
+  const p = run.planning ?? {};
+  const out = await runFlow(flow, defined({
+    ...opts, variant: run.variant, baseUrl: p.baseUrl, allowPurchases: p.allowPurchases,
+    stop: p.stopBeforeCommit && !p.allowPurchases ? 'commit' as const : undefined,
+    run: { id: run._id!, goal: run.goal },
+  }));
+  return { executed: out, recorded: out.run, flow: flow.slug, nowProven: out.newlyProven ? [flow.slug] : [], ...(out.commit ? { commit: out.commit } : {}) };
 }

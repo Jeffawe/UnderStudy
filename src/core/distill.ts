@@ -91,7 +91,6 @@ export interface Distilled {
     establishes?: string[];
   }>;
   candidateLessons?: Array<{ kind: string; title: string; body: string; trigger: Record<string, unknown> }>;
-  corrections?: Array<{ rule: string; detail: string; stepIndex?: number }>;
 }
 
 const SCHEMA: Record<string, unknown> = {
@@ -126,11 +125,6 @@ const SCHEMA: Record<string, unknown> = {
       description: 'Conditional fixes: "when X, do Y first". Only if the recording actually shows one.',
       items: { type: 'object', required: ['kind', 'title', 'body', 'trigger'] },
     },
-    corrections: {
-      type: 'array',
-      description: 'What you judged wrong or redundant in the raw recording, and why.',
-      items: { type: 'object', required: ['rule', 'detail'] },
-    },
   },
 };
 
@@ -138,7 +132,7 @@ const INSTRUCTIONS = `Name this recording and cut it into reusable segments. Eve
 - intent: what it is FOR, as someone would ask ("log in as a member"), not the mechanics.
 - segments: [start, end) ranges, cut where the page changes (sigAfter). A segment belongs to the app: if one in vocabulary does the same thing, reuse its slug.
 - preconditions: exactly "authenticated" or "not authenticated", or none. Other app state goes in requires / establishes, kebab-case, reusing vocabulary.states.
-- candidateLessons, corrections: only if the recording shows one. Empty beats invented.`;
+- candidateLessons: only if the recording shows one. Empty beats invented.`;
 
 /**
  * Build the payload handed to whoever is distilling: a proven flow's steps,

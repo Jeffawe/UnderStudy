@@ -28,7 +28,7 @@
 
 import { randomBytes } from 'node:crypto';
 import { openLease, type BrowserLease } from '../core/browser.js';
-import { Stepper, applyHandlers, describeLocator, type StepOutcome } from '../core/replay.js';
+import { Stepper, describeLocator, type StepOutcome } from '../core/replay.js';
 import { buildRecording, rebase, valueRefsOf, type RawEvent, type RawRecording } from '../core/recording.js';
 import { passwordField, readStep } from './steps.js';
 import { varsOf } from '../core/vars.js';
@@ -37,7 +37,7 @@ import { pageOf } from '../core/sig.js';
 import { changesSince, rememberOutline } from '../memory/pages.js';
 import { ensureSchema } from '../store/db.js';
 import { valuesFromEnv, valueEnvNames, reloadEnvFiles } from '../store/settings.js';
-import { handlersFor, timeoutFor } from '../store/app-settings.js';
+import { timeoutFor } from '../store/app-settings.js';
 import { lessonMatcher, destructiveControls } from '../memory/notes.js';
 import { commitSteps } from './destructive.js';
 import { checkBaseUrl, recordingFrom, proveAndSave, type SaveOutcome } from './save.js';
@@ -184,7 +184,6 @@ export async function startSession(opts: StartOptions) {
   }
 
   const lease = await openLease({ headless: !opts.headed, ...(storageState ? { storageState } : {}) });
-  await applyHandlers(lease.page, await handlersFor(app));
   const timeoutMs = await timeoutFor(app);
   // The same object the session adds login values to, so each step sees them.
   const stepper = new Stepper(lease.page, {

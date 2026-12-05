@@ -24,7 +24,7 @@
 
 import { bindStep } from './vars.js';
 import { parseOutline, OUTLINE_MAX, type Control } from './outline.js';
-import { type Frame, type Locator, type Page, type Response } from 'playwright';
+import type { Frame, Locator, Page, Response } from 'playwright';
 import { openLease } from './browser.js';
 import { computeSig, urlPattern, waitForAriaStable } from './sig.js';
 import { describeResponse, forced, humanUntil, responseCheckOf, testIdSelector, LOOKUP_METHOD, type HumanUntil, type ResponseCheck, type RawEvent, type RawRecording, literalValue } from './recording.js';
@@ -158,8 +158,6 @@ export interface EndCheck {
 }
 
 export interface ReplayOptions {
-  /** The app's handlers: controls to click whenever they appear, and what to do with dialogs. */
-  handlers?: { dismiss?: { role: string; name: string }[]; dialogs?: 'accept' | 'dismiss' };
   /**
    * Values for `valueRef` steps, e.g. `{ 'SECRET.password': 'hunter2' }`, and
    * for the `{{variables}}` in steps (`{ bundle: 'Family' }`, see vars.ts).
@@ -332,6 +330,16 @@ function locatorFor(root: Page | Frame, event: RawEvent): Locator | undefined {
 }
 
 /**
+ * Where a step's element is looked for: its iframe, or the page. `frameHint`
+ * is matched by SUFFIX, never exactly — iframe ids are routinely generated per
+ * session, and an exact match would fail on every run but the one that recorded it.
+ */
+function rootOf(page: Page, event: Pick<RawEvent, 'frameHint'>): Page | Frame {
+  const hint = event.frameHint;
+  return (hint && page.frames().find((f) => f.url().includes(hint) || f.name().endsWith(hint))) || page;
+}
+
+/**
  * A step's locator as Playwright code, for error messages. "matched no
  * elements" without saying WHICH locator sent people reading the source to find
  * out what had been stored.
@@ -392,21 +400,14 @@ export function passedThrough(from: string, navigated: string[], landed: string)
   return out;
 }
 
-/**
- * The app's handlers (store/app-settings.ts), on a page: click a control
- * whenever it shows up, and answer the browser's dialogs. For the page's life.
- */
-export async function applyHandlers(page: Page, h: { dismiss?: { role: string; name: string }[]; dialogs?: 'accept' | 'dismiss' } | undefined): Promise<void> {
-  if (!h) return;
-  if (h.dialogs) page.on('dialog', (d) => void (h.dialogs === 'accept' ? d.accept() : d.dismiss()).catch(() => {}));
-  for (const d of h.dismiss ?? []) {
-    const control = page.getByRole(d.role as Parameters<Page['getByRole']>[0], { name: d.name });
-    await page.addLocatorHandler(control, async () => { await control.first().click(); });
-  }
-}
-
 /** What a code step has in scope, as a Playwright test has them. */
-export const CODE_SCOPE = ['page', 'context', 'request', 'expect'] as const;
+const CODE_SCOPE = ['page', 'context', 'request', 'expect'] as const;
+
+/** A code step's source as a function; throws the syntax error if it doesn't parse. Nothing runs. */
+export function compileCode(source: string): (...scope: unknown[]) => Promise<unknown> {
+  const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor as new (...args: string[]) => (...a: unknown[]) => Promise<unknown>;
+  return new AsyncFunction(...CODE_SCOPE, source);
+}
 
 /**
  * A code step: its source, run as the body of an async function with the
@@ -415,9 +416,8 @@ export const CODE_SCOPE = ['page', 'context', 'request', 'expect'] as const;
  */
 export async function runCode(page: Page, source: string): Promise<void> {
   if (!source.trim()) throw new Error('a code step with no code');
-  const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor as new (...args: string[]) => (...a: unknown[]) => Promise<unknown>;
-  let fn: (...a: unknown[]) => Promise<unknown>;
-  try { fn = new AsyncFunction(...CODE_SCOPE, source); } catch (e) {
+  let fn: ReturnType<typeof compileCode>;
+  try { fn = compileCode(source); } catch (e) {
     throw new Error(`the code step doesn't parse: ${(e as Error).message}`);
   }
   const { expect } = await import('playwright/test');
@@ -556,10 +556,7 @@ async function checkAssert(page: Page, event: RawEvent, values: Record<string, s
     return until(() => page.title(), (v) => typeof v === 'string' && matches(v), `expected the page title to be ${shown}`);
   }
 
-  const root: Page | Frame = event.frameHint
-    ? (page.frames().find((f) => f.url().includes(event.frameHint!) || f.name().endsWith(event.frameHint!)) ?? page)
-    : page;
-  const locator = locatorFor(root, event);
+  const locator = locatorFor(rootOf(page, event), event);
   if (!locator) throw new Error('assert step has no usable locator (no role, name, css or testId)');
   const target = locator.first();
   const desc = describeLocator(event);
@@ -875,17 +872,16 @@ export class Stepper {
         const instruction = event.value ?? 'a step only a person can do';
         if (!onHuman) throw new Error(`needs a person: ${instruction} — nobody is here to ask`);
         const until = humanUntil(event);
-        const waitMs = HUMAN_WAIT_MS;
         const stop = new AbortController();
-        const shown = until ? pageShows(page, until, waitMs, responses, event.seq).then(() => 'page' as const) : new Promise<never>(() => {});
+        const shown = until ? pageShows(page, until, HUMAN_WAIT_MS, responses, event.seq).then(() => 'page' as const) : new Promise<never>(() => {});
         shown.catch(() => {});
         const asked = onHuman({ seq: event.seq, instruction, url: page.url(), ...(until ? { until } : {}) }, stop.signal, page);
         let timer: ReturnType<typeof setTimeout> | undefined;
-        const timedOut = new Promise<'timeout'>((r) => { timer = setTimeout(() => r('timeout'), waitMs); });
+        const timedOut = new Promise<'timeout'>((r) => { timer = setTimeout(() => r('timeout'), HUMAN_WAIT_MS); });
         const first = await Promise.race([asked, shown, timedOut]).finally(() => clearTimeout(timer));
         if (first === 'timeout') {
           stop.abort();
-          throw new Error(`waited ${Math.round(waitMs / 60_000)} min for a person to: ${instruction}`);
+          throw new Error(`waited ${Math.round(HUMAN_WAIT_MS / 60_000)} min for a person to: ${instruction}`);
         }
         if (first === 'page') {
           stop.abort();
@@ -915,12 +911,7 @@ export class Stepper {
         await runCode(page, event.value ?? '');
         outcome.ok = true;
       } else {
-        // frame_hint is matched by SUFFIX, never exactly — iframe ids are
-        // routinely generated per session, and an exact match would fail on
-        // every run but the one that recorded it.
-        const root: Page | Frame = event.frameHint
-          ? (page.frames().find((f) => f.url().includes(event.frameHint!) || f.name().endsWith(event.frameHint!)) ?? page)
-          : page;
+        const root = rootOf(page, event);
 
         let locator = locatorFor(root, event);
         if (!locator) throw new Error('step has no usable locator (no role, name, css or testId)');
@@ -1194,7 +1185,6 @@ export async function replay(
   const origin = (() => { try { return new URL(recording.startUrl).origin; } catch { return undefined; } })();
   const lease = await openLease({ headless, ...(storageState ? { storageState } : {}), ...(origin && origin !== 'null' ? { baseURL: origin } : {}) });
   const page = lease.page;
-  await applyHandlers(page, opts.handlers);
   const steps: StepOutcome[] = [];
   const startedAt = Date.now();
   const stepper = new Stepper(page, opts, recording.events);

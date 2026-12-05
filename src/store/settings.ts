@@ -18,7 +18,6 @@ import { existsSync, readFileSync } from 'node:fs';
 import { mkdir, writeFile, chmod } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { config as loadEnvFile } from 'dotenv';
 
 /** ~/.understudy, or UNDERSTUDY_HOME. */
 export const HOME = process.env.UNDERSTUDY_HOME ?? join(homedir(), '.understudy');
@@ -66,7 +65,7 @@ function load() {
   const candidates = [envFileFlag(), saved ? expandHome(saved) : join(HOME, 'understudy.env'), resolve('.env')].filter((p): p is string => Boolean(p));
   for (const path of candidates) {
     if (!existsSync(path)) continue;
-    loadEnvFile({ path, override: false, quiet: true });
+    process.loadEnvFile(path); // never overrides a variable that is already set
     loadedFrom.push(path);
   }
 }
@@ -126,7 +125,7 @@ export function writableEnvFile(): string {
 }
 
 /**
- * Quote a value so dotenv reads it back EXACTLY. dotenv doesn't undo escapes
+ * Quote a value so Node reads it back EXACTLY. An env file doesn't undo escapes
  * like \" — a password with quotes in it would come back mangled — so pick a
  * quote character the value doesn't contain: single quotes are fully literal.
  */

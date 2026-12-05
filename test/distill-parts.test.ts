@@ -100,7 +100,7 @@ test('a recording distilled when segments were copies is made into its segments 
     for (const s of segs) {
       await flows.insertOne({
         app: 'shop', slug: s.slug, title: s.slug, intent: s.slug, kind: 'segment', from: { flow: slug, steps: s.range }, preconditions: [], outcome: '',
-        destructive: false, corrections: [], recording: 'x', startUrl: u, requiresSession: false, steps: s.steps ?? ids.slice(...s.range), searchText: s.slug, createdAt: now, updatedAt: now,
+        destructive: false, recording: 'x', startUrl: u, requiresSession: false, steps: s.steps ?? ids.slice(...s.range), searchText: s.slug, createdAt: now, updatedAt: now,
       });
     }
   };

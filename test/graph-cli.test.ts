@@ -39,7 +39,7 @@ test('UNDERSTUDY_GRAPH picks the engine: relate by default on this branch, plain
 
 test('understudy graph: writes a Relate file of the app, and lists its gaps', async () => {
   const now = new Date();
-  const base = { app: 'gym', kind: 'recording' as const, preconditions: [], outcome: '', destructive: false, corrections: [], recording: 'r', startUrl: 'https://gym.test/', requiresSession: false, steps: [], createdAt: now, updatedAt: now };
+  const base = { app: 'gym', kind: 'recording' as const, preconditions: [], outcome: '', destructive: false, recording: 'r', startUrl: 'https://gym.test/', requiresSession: false, steps: [], createdAt: now, updatedAt: now };
   const { flows, pages } = await collections();
   await flows.insertMany([
     { ...base, slug: 'log-in', title: 'Log in', intent: 'log in', searchText: 'log in', startState: '/login#1', endState: '/home#1' },

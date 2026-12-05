@@ -50,7 +50,7 @@ test('a click option stored as a value by older imports: no login value is asked
   const now = new Date();
   const flow = {
     app: 'shop', slug: 'agree', title: 'Agree', intent: 'agree', kind: 'recording', preconditions: [], outcome: '',
-    destructive: false, corrections: [], recording: 'x', startUrl: url, requiresSession: false, searchText: '', createdAt: now, updatedAt: now,
+    destructive: false, recording: 'x', startUrl: url, requiresSession: false, searchText: '', createdAt: now, updatedAt: now,
     steps: [
       { action: 'check', role: 'checkbox', name: 'I agree', valueRef: '{ force: true }', url, resolution: 'script-literal' },
       { action: 'uncheck', role: 'checkbox', name: 'News', hints: { force: true }, url, resolution: 'script-literal' },
@@ -130,7 +130,7 @@ test('emit: Playwright and Cypress, credentials from the environment, positions 
   const now = new Date();
   const flow = {
     app: 'shop', slug: 'log-in', title: 'Log in', intent: 'sign in', kind: 'recording', preconditions: [], outcome: '',
-    destructive: false, corrections: [], recording: 'x', startUrl: url, requiresSession: false, searchText: '', createdAt: now, updatedAt: now,
+    destructive: false, recording: 'x', startUrl: url, requiresSession: false, searchText: '', createdAt: now, updatedAt: now,
     steps: [
       { action: 'goto', value: url, url, resolution: 'synthesized' },
       { action: 'fill', role: 'textbox', name: 'Password', valueRef: 'SECRET.password', url, resolution: 'accname' },

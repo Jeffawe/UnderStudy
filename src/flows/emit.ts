@@ -13,7 +13,6 @@
  */
 
 import type { Flow, Step } from '../store/types.js';
-import type { AppHandlers } from '../store/app-settings.js';
 import { forced, humanUntil, literalValue, responseCheckOf, testIdSelector, valueRefsOf, LOOKUP_METHOD, type ResponseCheck } from '../core/recording.js';
 import { urlGlob } from '../core/replay.js';
 import { valueEnvName } from '../store/settings.js';
@@ -173,19 +172,7 @@ function cypressLocator(s: Step, warn: (w: string) => void): string {
   return `cy.get('TODO')`;
 }
 
-/** The app's handlers (store/app-settings.ts), so the test handles what pops up the way replay does. */
-function handlerLines(h: AppHandlers | undefined, pw: boolean, warn: (w: string) => void): string[] {
-  if (!h) return [];
-  const lines: string[] = [];
-  if (h.dialogs) lines.push(pw ? `page.on('dialog', (d) => d.${h.dialogs}());` : `cy.on('window:confirm', () => ${h.dialogs === 'accept'});`);
-  for (const d of h.dismiss ?? []) {
-    if (pw) lines.push(`await page.addLocatorHandler(page.getByRole(${quote(d.role)}, { name: ${quote(d.name)} }), async (c) => { await c.click(); });`);
-    else warn(`"${d.name}" is clicked whenever it appears in replay; this Cypress output can't do that`);
-  }
-  return lines;
-}
-
-export function emitFlow(flow: Flow, framework: Framework = 'playwright-ts', handlers?: AppHandlers): Emitted {
+export function emitFlow(flow: Flow, framework: Framework = 'playwright-ts'): Emitted {
   const warnings: string[] = [];
   const warn = (w: string) => warnings.push(w);
   const required = new Set<string>();
@@ -193,7 +180,7 @@ export function emitFlow(flow: Flow, framework: Framework = 'playwright-ts', han
   if (flow.destructive) warnings.push(`this flow is DESTRUCTIVE (${flow.destructiveBecause}) — running it commits a real action`);
   if (flow.requiresSession) warnings.push('this flow starts signed in; the generated test starts signed out — add a login first');
 
-  const lines: string[] = handlerLines(handlers, framework === 'playwright-ts', warn);
+  const lines: string[] = [];
   /** Where each action's code starts: a response wait is set up just before the one it answers. */
   const actionsAt: number[] = [];
   for (const [i, s] of flow.steps.entries()) {

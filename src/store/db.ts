@@ -22,7 +22,7 @@
 
 import { join, resolve } from 'node:path';
 import { HOME, expandHome } from './settings.js'; // also loads settings before anything reads them
-import type { App, Flow, Page, Note, Finding, Run, EmbedderMeta } from './types.js';
+import type { App, Flow, Page, Note, Finding, Run, EmbedderMeta, MigratedMeta } from './types.js';
 import { SCHEMA, type Adapter, type Collection, type Document, type VectorIndexState } from './adapter.js';
 import { embedderConfig } from './embed.js';
 import { withIds } from '../core/step-ids.js';
@@ -171,6 +171,30 @@ export async function checkEmbedder(): Promise<number> {
   return cfg.dims;
 }
 
+/**
+ * The version of the data this build expects. Each migration below reads a
+ * whole collection to find what to change, so a database is migrated once —
+ * its version is kept in `meta` — not at every start. Add a migration, bump this.
+ */
+const DATA_VERSION = 1;
+
+async function migrate(): Promise<void> {
+  const meta = (await connect()).collection<MigratedMeta>('meta');
+  if ((await meta.findOne({ _id: 'migrated' }))?.version === DATA_VERSION) return;
+  // Flows saved before steps had ids get them — an edit or a flow built from parts names steps by id.
+  const { flows } = await collections();
+  for await (const f of flows.find({ 'steps.0': { $exists: true }, 'steps.id': { $exists: false } }, { projection: { steps: 1 } })) {
+    await flows.updateOne({ _id: f._id }, { $set: { steps: withIds(f.steps) } });
+  }
+  // A variant's copy saved when it shared its flow's name gets its own.
+  await (await import('../flows/variants.js')).nameOldCopies();
+  // A flow that extended one other is now built on it, as its one part.
+  await (await import('../flows/parts.js')).convertExtends();
+  // A recording distilled when segments were copies is made into its segments.
+  await (await import('../flows/distill.js')).distilledToParts();
+  await meta.replaceOne({ _id: 'migrated' }, { version: DATA_VERSION, at: new Date() }, { upsert: true });
+}
+
 /** The schema this process has made sure of, and for which model. */
 let schema: { model: string; done: Promise<void> } | undefined;
 
@@ -188,17 +212,7 @@ export async function ensureSchema(again = false): Promise<void> {
     const done = (async () => {
       const d = await connect();
       await d.ensureSchema(await checkEmbedder());
-      // Flows saved before steps had ids get them, once — an edit or an extending flow names steps by id.
-      const { flows } = await collections();
-      for await (const f of flows.find({ 'steps.0': { $exists: true }, 'steps.id': { $exists: false } }, { projection: { steps: 1 } })) {
-        await flows.updateOne({ _id: f._id }, { $set: { steps: withIds(f.steps) } });
-      }
-      // A variant's copy saved when it shared its flow's name gets its own.
-      await (await import('../flows/variants.js')).nameOldCopies();
-      // A flow that extended one other is now built on it, as its one part.
-      await (await import('../flows/parts.js')).convertExtends();
-      // A recording distilled when segments were copies is made into its segments.
-      await (await import('../flows/distill.js')).distilledToParts();
+      await migrate();
     })();
     schema = { model, done };
     // A failure is tried again next time, not remembered.

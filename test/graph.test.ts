@@ -102,7 +102,7 @@ test('gapsOf: only what affects one flow', () => {
 // --- bridges: what a route becomes -----------------------------------------------
 
 const full = (slug: string, more: Partial<Flow>): Flow => ({
-  app: 'gym', slug, title: slug, intent: slug, kind: 'recording', preconditions: [], outcome: '', destructive: false, corrections: [],
+  app: 'gym', slug, title: slug, intent: slug, kind: 'recording', preconditions: [], outcome: '', destructive: false,
   recording: 'r', startUrl: 'https://gym.test/login', requiresSession: false, steps: [], searchText: slug, createdAt: new Date(), updatedAt: new Date(), ...more,
 });
 
