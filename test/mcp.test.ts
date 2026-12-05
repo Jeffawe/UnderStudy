@@ -139,12 +139,25 @@ test('view the profile', async ({ page }) => {
     assert.equal(recall.best.madeBy, 'agent');
     assert.deepEqual(recall.needs, [{ placeholder: 'ENV.AGENT_SHOP_PASSWORD', readFrom: ['UNDERSTUDY_SHOP_ENV_AGENT_SHOP_PASSWORD', 'UNDERSTUDY_ENV_AGENT_SHOP_PASSWORD', 'AGENT_SHOP_PASSWORD'], set: true }]);
 
+    // What no step can say is kept as code and run as written: here, clearing storage first.
+    const withCode = join(dir, 'code.spec.ts');
+    await writeFile(withCode, `import { test } from '@playwright/test';
+test('x', async ({ page }) => {
+  await page.goto('${shop.url}');
+  await page.evaluate(() => localStorage.clear());
+  await page.getByRole('textbox', { name: 'Username' }).fill('demo');
+});`);
+    const kept = JSON.parse(text(await client.callTool({ name: 'understudy_save', arguments: { app: 'shop', name: 'Clear storage then type', script: withCode } })));
+    assert.equal(kept.saved, true, JSON.stringify(kept));
+    const keptSteps = JSON.parse(text(await client.callTool({ name: 'understudy_recall', arguments: { app: 'shop', goal: kept.flow } }))).steps;
+    assert.equal(keptSteps[1].action, 'code');
+
     // A step that can't be replayed is refused outright, not saved with a hole in it.
     const bad = join(dir, 'bad.spec.ts');
     await writeFile(bad, `import { test } from '@playwright/test';
 test('x', async ({ page }) => {
   await page.goto('${shop.url}');
-  await page.evaluate(() => localStorage.clear());
+  await page.waitForEvent('popup');
   await page.getByRole('button', { name: 'Log in' }).click();
 });`);
     const refused = await client.callTool({ name: 'understudy_save', arguments: { app: 'shop', name: 'Bad', script: bad } });
@@ -153,6 +166,20 @@ test('x', async ({ page }) => {
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+test('an agent sets what an app clicks away and does with dialogs; bad ones are refused, null clears', async () => {
+  const app = async (args: Record<string, unknown>) => client.callTool({ name: 'understudy_app', arguments: { app: 'handled', ...args } });
+  const set = JSON.parse(text(await app({ dismiss: [{ role: 'button', name: 'Accept cookies' }], dialogs: 'accept' })));
+  assert.deepEqual(set.dismiss, [{ role: 'button', name: 'Accept cookies' }]);
+  assert.equal(set.dialogs, 'accept');
+  assert.deepEqual(JSON.parse(text(await app({}))).dismiss, [{ role: 'button', name: 'Accept cookies' }], 'kept');
+  const bad = await app({ dismiss: [{ role: 'button', name: ' ' }] });
+  assert.equal(bad.isError, true);
+  assert.match(text(bad), /dismiss\[0\] needs role and name/);
+  const cleared = JSON.parse(text(await app({ dismiss: null, dialogs: null })));
+  assert.equal(cleared.dismiss, undefined);
+  assert.equal(cleared.dialogs, undefined);
 });
 
 test('an agent turns on email placeholders; a flow saved afterwards keeps its address out of memory', { timeout: 120_000 }, async () => {
@@ -241,7 +268,7 @@ test('log in late', async ({ page }) => {
   }
 });
 
-test('an agent proves an unproven flow by running it: understudy_run with the flow as the one sub-goal', { timeout: 120_000 }, async () => {
+test('an agent proves an unproven flow by running it: understudy_run with the flow named', { timeout: 120_000 }, async () => {
   const dir = await mkdtemp(join(tmpdir(), 'understudy-agent-prove-'));
   try {
     const { writeFile } = await import('node:fs/promises');
@@ -256,12 +283,29 @@ test('see the cart', async ({ page }) => {
 });`);
     const saved = JSON.parse(text(await client.callTool({ name: 'understudy_save', arguments: { app: 'shop', name: 'See the cart', script, verify: false } })));
     assert.ok(saved.unproven);
-    assert.match(saved.proveIt, /subGoals \["see-the-cart"\]/, 'the answer says how to prove it');
-    const ran = JSON.parse(text(await client.callTool({ name: 'understudy_run', arguments: { app: 'shop', goal: 'see the cart', subGoals: ['see-the-cart'] } })));
+    assert.match(saved.proveIt, /flow "see-the-cart"/, 'the answer says how to prove it');
+    const ran = JSON.parse(text(await client.callTool({ name: 'understudy_run', arguments: { app: 'shop', goal: 'see the cart', flow: 'see-the-cart' } })));
     assert.equal(ran.status, 'passed', JSON.stringify(ran));
     assert.deepEqual(ran.nowProven, ['see-the-cart']);
     const recall = JSON.parse(text(await client.callTool({ name: 'understudy_recall', arguments: { app: 'shop', goal: 'see-the-cart' } })));
     assert.equal(recall.best.proven, true);
+
+    // Built from it over MCP, with a check of its own: no script, proven by replay.
+    const save = async (args: Record<string, unknown>) => JSON.parse(text(await client.callTool({ name: 'understudy_save', arguments: { app: 'shop', ...args } })));
+    const built = await save({ name: 'See the cart, then the profile', from: ['see-the-cart', { action: 'assert', role: 'heading', name: 'Your cart', hints: { assert: 'visible' } }] });
+    assert.equal(built.saved, true, JSON.stringify(built));
+    assert.deepEqual(built.builtOn, ['see-the-cart']);
+    // Then a goto and a check added to it: clicks and gotos can be added now, not only waits.
+    const added = await save({ flow: built.flow, add: [
+      { before: built.steps, step: { action: 'goto', value: `${shop.url}profile` } },
+      { before: built.steps, step: { action: 'assert', role: 'heading', name: 'Your profile', hints: { assert: 'visible' } } },
+    ] });
+    assert.equal(added.passed, true, JSON.stringify(added));
+    const steps = JSON.parse(text(await client.callTool({ name: 'understudy_recall', arguments: { app: 'shop', goal: built.flow } }))).steps;
+    assert.deepEqual(steps.map((s: { from?: string }) => s.from ?? 'own'), ['see-the-cart', 'see-the-cart', 'see-the-cart', 'see-the-cart', 'see-the-cart', 'own', 'own', 'own']);
+    const bad = await client.callTool({ name: 'understudy_save', arguments: { app: 'shop', name: 'x', from: ['no-such-flow'] } });
+    assert.equal(bad.isError, true);
+    assert.match(text(bad), /no flow or segment 'no-such-flow'/);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
@@ -283,7 +327,7 @@ test('wait for the visit', async ({ page }) => {
     assert.equal(saved.saved, true, JSON.stringify(saved));
     assert.equal(saved.provenUpTo, 1, 'proven up to the person\'s step; nobody was asked while saving');
 
-    const ran = JSON.parse(text(await client.callTool({ name: 'understudy_run', arguments: { app: 'shop', goal: 'visit accepted', subGoals: ['have-the-provider-accept-the-visit'] } })));
+    const ran = JSON.parse(text(await client.callTool({ name: 'understudy_run', arguments: { app: 'shop', goal: 'visit accepted', flow: 'have-the-provider-accept-the-visit' } })));
     assert.equal(ran.status, 'waiting', JSON.stringify(ran));
     assert.equal(ran.question.kind, 'human');
     assert.equal(ran.question.ask, 'Accept the visit in the provider portal');

@@ -1,15 +1,9 @@
 /**
  * A step's fingerprint: `sha1(action|role|name|url_pattern)`.
  *
- * Two recordings doing the same thing produce byte-identical fingerprints,
- * which is what lets macro mining spot a recurring block, destructive
- * inference match a step against an already-destructive one, and — see
- * `markApplied` — a lesson ask whether the KIND of step it guards has ever
- * actually failed.
- *
- * Lives in its own module because those three callers have nothing else in
- * common, and importing all of `ingest.ts` to get one hash function drags a
- * replay/embedding dependency into places that need neither.
+ * Two runs doing the same step produce the same fingerprint, which is how a
+ * run's steps are recognised across runs, and how a lesson asks whether the
+ * KIND of step it guards has ever failed (`foldLessons`, memory/notes.ts).
  */
 
 import { createHash } from 'node:crypto';

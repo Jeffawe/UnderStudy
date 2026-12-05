@@ -1,11 +1,10 @@
 /**
- * Phase 4 end to end: the agent layer, with this test playing the agent.
+ * The agent layer end to end, with this test playing the agent.
  *
- * Two recordings (cart, profile) are saved, then distilled into segments. A
- * goal is planned from segments of BOTH — decompose question, bindings,
- * seams — and run in one browser. Then the parts an agent touches: an
- * unbridgeable seam (ask, refuse a non-answer, remember a real one), lessons
- * firing, a fact marking a control destructive, and a bad batch rejected whole.
+ * Two recordings (cart, profile) are saved, then distilled into segments.
+ * Then what an agent touches when it runs a goal: lessons firing, a fact
+ * marking a control destructive, a goal nothing does, the states a flow
+ * needs, and a bad batch rejected whole.
  *
  * Needs local MongoDB and Playwright's Chromium; no model.
  */
@@ -21,7 +20,7 @@ process.env.EMBED_KEY = ''; // otherwise a key alone would mean Voyage
 const { dropAll, close, collections } = await import('../src/store/db.js');
 const { saveFlow } = await import('../src/flows/save.js');
 const { distillRequest, saveDistilled } = await import('../src/flows/distill.js');
-const { start, answer, runPlan } = await import('../src/plan/planner.js');
+const { start, runGoal } = await import('../src/flows/run-goal.js');
 const { withHistory } = await import('../src/memory/recall.js');
 const { remember } = await import('../src/memory/notes.js');
 const { replay } = await import('../src/core/replay.js');
@@ -78,7 +77,7 @@ test('distill: validated, every problem at once; segments merge by slug', { time
       { slug: 'open-the-cart-from-the-shop', title: 'Open the cart from the shop', intent: 'go to the cart', stepRange: [4, 5], preconditions: ['authenticated'] },
     ],
   });
-  assert.deepEqual(a.segments.map((s) => [s.slug, s.steps, s.replaced]), [['log-in', 4, false], ['open-the-cart-from-the-shop', 1, false]]);
+  assert.deepEqual(a.segments.map((s) => [s.slug, s.steps, s.status]), [['log-in', 4, 'new'], ['open-the-cart-from-the-shop', 1, 'new']]);
 
   const b = await saveDistilled('shop', 'view-the-profile', {
     intent: 'sign in and view the profile', outcome: 'on the profile page', preconditions: ['not authenticated'],
@@ -87,67 +86,59 @@ test('distill: validated, every problem at once; segments merge by slug', { time
       { slug: 'open-the-profile-from-the-shop', title: 'Open the profile from the shop', intent: 'go to the profile', stepRange: [4, 5], preconditions: ['authenticated'] },
     ],
   });
-  assert.equal(b.segments[0]!.replaced, true, 'reusing log-in merged it instead of making a rival');
+  assert.equal(b.segments[0]!.status, 'same', 'the same log-in again: one copy, used by both');
 
   const { flows } = await collections();
   assert.equal(await flows.countDocuments({ app: 'shop', kind: 'segment' }), 3);
   const cart = await flows.findOne({ app: 'shop', slug: 'open-the-cart-from-the-shop' });
   assert.deepEqual(cart?.from, { flow: 'open-the-cart', steps: [4, 5] });
+  // The recording is made of its segments now: references, not copies.
+  const recording = (await flows.findOne({ app: 'shop', slug: 'open-the-cart' }))!;
+  assert.deepEqual(recording.parts, [{ flow: 'log-in' }, { flow: 'open-the-cart-from-the-shop' }]);
+  assert.deepEqual(recording.steps, []);
 });
 
-test('plan: decompose → bind segments from two recordings → seams → run', { timeout: 120_000 }, async () => {
-  const q = await start({ app: 'shop', goal: 'check my profile, then my cart' });
-  assert.equal(q.status, 'waiting');
-  assert.equal((q as { question: { kind: string } }).question.kind, 'decompose');
-  const vocab = (q as { question: { vocabulary: { segments: { slug: string }[] } } }).question.vocabulary;
-  assert.ok(vocab.segments.some((s) => s.slug === 'open-the-profile-from-the-shop'), 'the agent is shown the segments');
-
-  // The agent answers in the app's own words.
-  const planned = await answer(q.runId, { subGoals: ['log-in', 'open-the-profile-from-the-shop', 'open-the-cart-from-the-shop'] });
-  assert.equal(planned.status, 'planned', JSON.stringify(planned));
-  if (planned.status !== 'planned') return;
-  assert.deepEqual(planned.plan, ['log-in', 'open-the-profile-from-the-shop', 'open-the-cart-from-the-shop']);
-  assert.match(planned.seams[0]!.how, /ends where/, 'log-in already ends on the shop page');
-  assert.match(planned.seams[1]!.how, /navigate to \/shop/, 'profile → shop: plain address, so go there');
-
-  const { executed, recorded } = await runPlan(planned.runId, { values });
-  assert.equal(executed.result.ok, true, JSON.stringify(executed.result.steps.filter((s) => !s.ok)));
-  const pages = executed.result.sigSequence.map((s) => s.slice(0, s.indexOf('#')));
+test('build: a flow from segments of two recordings, bridged by the page map, proven, then run', { timeout: 120_000 }, async () => {
+  const { buildFromParts } = await import('../src/flows/parts.js');
+  const { checkStep, proveAndSave } = await import('../src/flows/save.js');
+  const built = await buildFromParts('shop', ['log-in', 'open-the-profile-from-the-shop', 'open-the-cart-from-the-shop'], { slug: 'profile-then-cart', ownStep: checkStep });
+  assert.deepEqual(built.parts, ['log-in', 'open-the-profile-from-the-shop', 'open-the-cart-from-the-shop']);
+  assert.ok(built.bridges.some((b) => /navigate to \/shop/.test(b)), `profile → shop: a plain address, so go there (${built.bridges.join('; ')})`);
+  const out = await proveAndSave(built.recording, { title: 'Profile then cart', slug: 'profile-then-cart', parts: built.parts, values });
+  assert.equal(out.saved, true, JSON.stringify(out.proven?.result.steps.filter((s) => !s.ok)));
+  if (!out.saved) return;
+  const pages = out.proven!.result.sigSequence.filter((s) => !s.endsWith('#passed')).map((s) => s.slice(0, s.indexOf('#')));
   assert.deepEqual(pages, ['/', '/shop', '/profile', '/shop', '/cart']);
-  const { runs } = await collections();
-  const run = await runs.findOne({ _id: recorded.runId });
-  assert.equal(run?.status, 'passed');
-  assert.equal(run?.question, undefined);
+
+  const ran = await start({ app: 'shop', goal: 'profile then cart', flow: 'profile-then-cart' });
+  assert.equal(ran.status, 'planned', JSON.stringify(ran));
+  const { executed } = await runGoal(ran.runId, { values });
+  assert.equal(executed.result.ok, true);
 });
 
-test('plan: a seam it can\'t bridge is asked, never guessed', { timeout: 60_000 }, async () => {
+test('build: a gap no known step crosses is refused, saying where each side is; a step of its own between them crosses it', { timeout: 60_000 }, async () => {
   const { flows } = await collections();
-  // A flow starting on a page with an id in its address: no page-map link, can't just navigate there.
+  const { buildFromParts } = await import('../src/flows/parts.js');
+  const { checkStep } = await import('../src/flows/save.js');
+  // A segment starting on a page with an id in its address: no page-map link, and no plain address to go to.
   const now = new Date();
   await flows.insertOne({
     app: 'shop', slug: 'reorder', title: 'Reorder', intent: 'reorder', kind: 'segment', preconditions: ['authenticated'],
     outcome: '', destructive: false, corrections: [], recording: 'x', startUrl: `${shop.url}orders/1`, requiresSession: false,
-    startState: '/orders/:id#00000000', steps: [{ action: 'click', role: 'button', name: 'Again', url: `${shop.url}orders/1`, resolution: 'accname' }],
+    startState: '/orders/:id#00000000', steps: [{ id: 'r1', action: 'click', role: 'button', name: 'Again', url: `${shop.url}orders/1`, resolution: 'accname' }],
     searchText: 'reorder', createdAt: now, updatedAt: now,
   });
-
-  const q = await start({ app: 'shop', goal: 'reorder', subGoals: ['log-in', 'reorder'], dryRun: true });
-  assert.equal(q.status, 'waiting');
-  const question = (q as { question: Record<string, unknown> }).question;
-  assert.equal(question.kind, 'seam');
-  assert.ok(Array.isArray(question.knownLinksFromHere), 'evidence comes with the question');
-
-  await assert.rejects(answer(q.runId, { steps: [{ action: 'click' }] }), /must be/, 'a malformed answer is refused, not stored');
-  const refused = await answer(q.runId, { steps: [] });
-  assert.equal(refused.status, 'blocked', '"I don\'t know" blocks the plan');
-
-  const again = await start({ app: 'shop', goal: 'reorder', subGoals: ['log-in', 'reorder'], dryRun: true });
-  const ok = await answer(again.runId, { steps: [{ action: 'click', role: 'link', name: 'Profile' }] });
-  assert.equal(ok.status, 'planned');
-
-  const third = await start({ app: 'shop', goal: 'reorder', subGoals: ['log-in', 'reorder'], dryRun: true });
-  assert.equal(third.status, 'planned', 'the answer was remembered in the page map');
-  if (third.status === 'planned') assert.match(third.seams[0]!.how, /the page map/);
+  await assert.rejects(
+    buildFromParts('shop', ['log-in', 'reorder'], { slug: 'login-reorder', ownStep: checkStep }),
+    (e: Error) => /'log-in' ends on \/shop/.test(e.message) && /'reorder' starts on \/orders\/:id/.test(e.message) && /put the step that gets there between them/.test(e.message),
+  );
+  const crossed = await buildFromParts('shop', ['log-in', { action: 'click', role: 'link', name: 'Profile' }, 'reorder'], { slug: 'login-reorder', ownStep: checkStep });
+  assert.deepEqual(crossed.recording.events.map((e) => e.part ?? 'own'), [0, 0, 0, 0, 'own', 1]);
+  await assert.rejects(
+    buildFromParts('shop', ['log-in', { action: 'click' }, 'reorder'], { slug: 'x', ownStep: checkStep }),
+    /from\[1\]: a click needs role and name/,
+  );
+  await assert.rejects(buildFromParts('shop', ['log-in', 'nope'], { slug: 'x', ownStep: checkStep }), /no flow or segment 'nope'/);
   await flows.deleteOne({ app: 'shop', slug: 'reorder' });
 });
 
@@ -171,26 +162,26 @@ test('remember: a bad batch is rejected whole; lessons fire and are counted', { 
   assert.equal((await remember('shop', { lessons: [{ title: 'Let the shop settle before Cart', text: 'again', kind: 'wait', trigger: { name: 'Cart' } }] })).lessons.alreadyKnown, 1);
   assert.equal(await runs.countDocuments({ app: 'shop', mode: 'attributed' }), 1, 'stored as attributed, not as a replay');
 
-  const planned = await start({ app: 'shop', goal: 'cart', subGoals: ['log-in', 'open-the-cart-from-the-shop'] });
+  const planned = await start({ app: 'shop', goal: 'cart', flow: 'open-the-cart' });
   assert.equal(planned.status, 'planned');
-  const { executed } = await runPlan(planned.runId, { values });
+  const { executed } = await runGoal(planned.runId, { values });
   assert.equal(executed.result.ok, true);
   assert.equal(executed.lessons?.fired, 1);
   assert.equal((await notes.findOne({ app: 'shop', kind: 'lesson' }))?.timesApplied, 1);
 });
 
-test('a fact can mark a control destructive, and the planner refuses it', { timeout: 30_000 }, async () => {
+test('a fact can mark a control destructive, and a run refuses it', { timeout: 30_000 }, async () => {
   await remember('shop', { facts: [{ text: 'The Profile link here actually deletes the account.', marksDestructive: 'Profile' }] });
-  const blocked = await start({ app: 'shop', goal: 'profile', subGoals: ['log-in', 'open-the-profile-from-the-shop'], dryRun: true });
+  const blocked = await start({ app: 'shop', goal: 'profile', flow: 'view-the-profile', dryRun: true });
   assert.equal(blocked.status, 'blocked');
   if (blocked.status === 'blocked') assert.match(blocked.why, /deletes the account/);
-  const allowed = await start({ app: 'shop', goal: 'profile', subGoals: ['log-in', 'open-the-profile-from-the-shop'], dryRun: true, allowPurchases: true });
+  const allowed = await start({ app: 'shop', goal: 'profile', flow: 'view-the-profile', dryRun: true, allowPurchases: true });
   assert.equal(allowed.status, 'planned');
 
   // Up to the commit: everything before the Profile click runs, the click is checked and never pressed.
-  const upTo = await start({ app: 'shop', goal: 'profile', subGoals: ['log-in', 'open-the-profile-from-the-shop'], stopBeforeCommit: true });
+  const upTo = await start({ app: 'shop', goal: 'profile', flow: 'view-the-profile', stopBeforeCommit: true });
   assert.equal(upTo.status, 'planned', JSON.stringify(upTo));
-  const out = await runPlan(upTo.runId, { values });
+  const out = await runGoal(upTo.runId, { values });
   assert.equal(out.executed.result.ok, true, JSON.stringify(out.executed.result.steps.filter((s) => !s.ok)));
   assert.ok(out.commit, 'it says which step it stopped before');
   assert.equal(out.executed.result.stoppedBefore, out.executed.result.steps.at(-1)!.seq, 'the last step is the one held');
@@ -199,13 +190,18 @@ test('a fact can mark a control destructive, and the planner refuses it', { time
   assert.equal((await runs.findOne({ _id: out.recorded.runId }))!.stoppedBefore, out.executed.result.stoppedBefore, 'recorded as a partial run');
 });
 
-test('plan: a sub-goal nothing does blocks, with the closest flows', async () => {
-  const s = await start({ app: 'shop', goal: 'x', subGoals: ['log-in', 'change my password'], dryRun: true });
+test('a goal no flow clearly does blocks, with the closest flows and how to build one', async () => {
+  const s = await start({ app: 'shop', goal: 'change my password', dryRun: true });
   assert.equal(s.status, 'blocked');
-  if (s.status === 'blocked') assert.match(s.why, /change my password/);
+  if (s.status !== 'blocked') return;
+  assert.match(s.why, /change my password/);
+  assert.match(s.why, /build one from the flows memory has \(save with from\)/);
+  assert.ok(Array.isArray((s.detail as { closest?: unknown[] }).closest));
+  const named = await start({ app: 'shop', goal: 'whatever it is called', flow: 'nope', dryRun: true });
+  assert.equal(named.status, 'blocked', 'a named flow that does not exist');
 });
 
-test('app state: a flow that needs one gets the flow that makes it true first, or the agent\'s word that it holds', { timeout: 60_000 }, async () => {
+test('app state: named by distilling, and a run says which states its flow needs', { timeout: 60_000 }, async () => {
   const u = shop.url;
   const fake = { ok: true, steps: [], sigSequence: [], signals: [], durationMs: 0 } as unknown as Parameters<typeof saveFlow>[1];
   const flowAt = (path: string, name: string) => buildRecording({ source: 'live', origin: `state-${path}`, appSlug: 'shop', startUrl: `${u}${path}` }, [
@@ -222,35 +218,13 @@ test('app state: a flow that needs one gets the flow that makes it true first, o
   );
   await saveDistilled('shop', 'start-a-per-visit-consult', { intent: 'start a per visit consult', outcome: 'visit started', preconditions: [], requires: ['member-has-active-bundle'], segments: [] });
   await saveDistilled('shop', 'get-an-individual-bundle', { intent: 'get an individual bundle', outcome: 'member has a bundle', preconditions: [], establishes: ['member-has-active-bundle'], segments: [] });
-  assert.deepEqual((await distillRequest('shop', 'open-the-cart')).vocabulary.states, ['member-has-active-bundle'], 'the next distiller sees the word');
+  assert.deepEqual((await distillRequest('shop', 'get-an-individual-bundle')).vocabulary.states, ['member-has-active-bundle'], 'the next distiller sees the word');
 
-  // 1. Not known to hold: asked, with the flows that make it true.
-  let s = await start({ app: 'shop', goal: 'start a visit', subGoals: ['start a per visit consult'], dryRun: true });
-  assert.equal(s.status, 'waiting');
-  if (s.status !== 'waiting') return;
-  assert.equal(s.question.kind, 'state');
-  assert.equal(s.question.state, 'member-has-active-bundle');
-  assert.deepEqual((s.question.establishedBy as { slug: string }[]).map((f) => f.slug), ['get-an-individual-bundle']);
-  await assert.rejects(answer(s.runId, { use: 'open-the-cart' }), /isn't a flow that establishes/);
-  await assert.rejects(answer(s.runId, { maybe: true }), /answer \{ "use"/);
-
-  // 2. Use the flow that makes it true: it runs first.
-  s = await answer(s.runId, { use: 'get-an-individual-bundle' });
+  // A run of a flow that needs a state says so; making it true is the agent's to arrange
+  // (build a flow from one that establishes it, then this one: understudy_save with from).
+  const s = await start({ app: 'shop', goal: 'start a visit', flow: 'start-a-per-visit-consult', dryRun: true });
   assert.equal(s.status, 'planned', JSON.stringify(s));
-  if (s.status !== 'planned') return;
-  assert.deepEqual(s.plan, ['get-an-individual-bundle', 'start-a-per-visit-consult']);
-  assert.deepEqual(s.states, [{ state: 'member-has-active-bundle', how: 'made true by running get-an-individual-bundle first' }]);
-
-  // 3. Already true for this account: nothing added.
-  let t = await start({ app: 'shop', goal: 'start a visit', subGoals: ['start a per visit consult'], dryRun: true });
-  if (t.status !== 'waiting') assert.fail(JSON.stringify(t));
-  t = await answer(t.runId, { holds: true });
-  assert.equal(t.status, 'planned');
-  if (t.status === 'planned') assert.deepEqual(t.plan, ['start-a-per-visit-consult']);
-
-  // 4. Asked for in the goal itself: satisfied, no question.
-  const u2 = await start({ app: 'shop', goal: 'bundle, then a visit', subGoals: ['get an individual bundle', 'start a per visit consult'], dryRun: true });
-  assert.equal(u2.status, 'planned', JSON.stringify(u2));
+  if (s.status === 'planned') assert.deepEqual(s.requires, ['member-has-active-bundle']);
 });
 
 test('recall history: a failure in a plan counts against the flow it happened in, not the others', async () => {

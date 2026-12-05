@@ -17,8 +17,8 @@ const { saveFlow } = await import('../src/flows/save.js');
 const { replay } = await import('../src/core/replay.js');
 const { buildRecording, rebase } = await import('../src/core/recording.js');
 const { recall } = await import('../src/memory/recall.js');
-const { start, runPlan } = await import('../src/plan/planner.js');
-const { pickVariant, checkVariant, promoteVariant, resolveFlow, diffFromMain, dropVariant } = await import('../src/flows/variants.js');
+const { start, runGoal } = await import('../src/flows/run-goal.js');
+const { pickVariant, checkVariant, promoteVariant, resolveFlow, diffFromMain, dropVariant, nameOldCopies, copyName, mainName } = await import('../src/flows/variants.js');
 const { distillRequest } = await import('../src/flows/distill.js');
 import { startFixtureApp, type FixtureApp } from './fixture-app.js';
 
@@ -50,9 +50,13 @@ async function save(link: string, variant?: string) {
 }
 
 test('pure: which flows a variant sees, names a variant can have, and moving a recording to another address', () => {
-  const found = [{ slug: 'a' }, { slug: 'a', variant: 'pr-1' }, { slug: 'b' }, { slug: 'b', variant: 'pr-2' }];
+  const a1 = { slug: 'a@pr-1', variant: 'pr-1', variantOf: 'a' };
+  const found = [{ slug: 'a' }, a1, { slug: 'b' }, { slug: 'b@pr-2', variant: 'pr-2', variantOf: 'b' }];
   assert.deepEqual(pickVariant(found), [{ slug: 'a' }, { slug: 'b' }], 'no variant: main flows only');
-  assert.deepEqual(pickVariant(found, 'pr-1'), [{ slug: 'a', variant: 'pr-1' }, { slug: 'b' }], 'its own copy in place of the main one, and no other variant');
+  assert.deepEqual(pickVariant(found, 'pr-1'), [a1, { slug: 'b' }], 'its own copy in place of the main one, and no other variant');
+  assert.equal(copyName('a', 'feature/x'), 'a@feature/x');
+  assert.equal(copyName('a@feature/x', 'feature/x'), 'a@feature/x', 'given the copy\'s own name');
+  assert.equal(mainName('a@feature/x', 'feature/x'), 'a');
   assert.equal(checkVariant(' feature/new-intake '), 'feature/new-intake');
   assert.equal(checkVariant(''), undefined);
   assert.throws(() => checkVariant('has space'), /use letters, digits/);
@@ -102,6 +106,8 @@ test('a variant is saved beside the main flow, never over it; recall and runs wi
   const main = await save('Profile');
   const copy = await save('Cart', 'feature/cart');
   assert.equal(copy.variant, 'feature/cart');
+  assert.equal(copy.slug, 'open-my-page@feature/cart', 'a copy is a flow with its own name');
+  assert.equal(copy.variantOf, 'open-my-page');
   const { flows } = await collections();
   assert.equal((await flows.findOne({ _id: main._id! }))!.steps[4]!.name, 'Profile', 'the main flow is untouched');
 
@@ -115,13 +121,17 @@ test('a variant is saved beside the main flow, never over it; recall and runs wi
   assert.equal(onBranch.steps?.[4]?.name, 'Cart');
   assert.equal((await resolveFlow('shop', 'open-my-page', 'pr-999'))?.variant, undefined, 'a variant with no copy gets the main flow');
 
-  const planned = await start({ app: 'shop', goal: 'open my page', subGoals: ['open-my-page'], variant: 'feature/cart' });
+  const planned = await start({ app: 'shop', goal: 'open my page', flow: 'open-my-page', variant: 'feature/cart' });
   assert.equal(planned.status, 'planned', JSON.stringify(planned));
-  const out = await runPlan(planned.runId, { values });
+  const out = await runGoal(planned.runId, { values });
   assert.equal(out.executed.result.ok, true, JSON.stringify(out.executed.result.steps.filter((s) => !s.ok)));
   assert.ok(out.executed.result.sigSequence.at(-1)!.startsWith('/cart'), 'it ran the variant\'s copy');
   const { runs } = await collections();
-  assert.equal((await runs.findOne({ _id: out.recorded.runId }))!.variant, 'feature/cart');
+  const ran = (await runs.findOne({ _id: out.recorded.runId }))!;
+  assert.equal(ran.variant, 'feature/cart');
+  assert.deepEqual(ran.plan, ['open-my-page@feature/cart'], 'its history is the copy\'s own');
+  const byName = await start({ app: 'shop', goal: 'open my page', flow: 'open-my-page@feature/cart', dryRun: true });
+  assert.equal(byName.status === 'planned' && byName.flow, 'open-my-page@feature/cart', 'a copy can be run by its own name');
 
   // History is per variant: the branch's runs don't count for the main flow.
   const mainNow = await recall('shop', 'open-my-page');
@@ -131,6 +141,20 @@ test('a variant is saved beside the main flow, never over it; recall and runs wi
 
   await assert.rejects(distillRequest('shop', 'nothing-here'), /no flow/);
   assert.deepEqual(onBranch.differsFromMain, ['step 4: click link "Profile" → click link "Cart"'], 'recall says what the branch changed');
+});
+
+test('a copy saved before copies had their own names gets one, and so do its runs', async () => {
+  const { flows, runs } = await collections();
+  const main = (await flows.findOne({ app: 'shop', slug: 'open-my-page' }))!;
+  const { _id, ...rest } = main;
+  await flows.insertOne({ ...rest, variant: 'old-branch' });
+  await runs.insertOne({ app: 'shop', goal: 'g', mode: 'replay', status: 'passed', variant: 'old-branch', plan: ['open-my-page'], steps: [], sigSequence: [], events: [], findings: [], durationMs: 1, startedAt: new Date() });
+  await nameOldCopies();
+  const renamed = await flows.findOne({ app: 'shop', variant: 'old-branch' });
+  assert.equal(renamed?.slug, 'open-my-page@old-branch');
+  assert.equal(renamed?.variantOf, 'open-my-page');
+  assert.deepEqual((await runs.findOne({ app: 'shop', variant: 'old-branch' }))?.plan, ['open-my-page@old-branch']);
+  await dropVariant('shop', 'open-my-page', 'old-branch');
 });
 
 test('drop: the copy is deleted, and the variant uses the main flow again', async () => {
@@ -144,12 +168,12 @@ test('drop: the copy is deleted, and the variant uses the main flow again', asyn
 });
 
 test('baseUrl: the same flows, run against the app at another address', { timeout: 60_000 }, async () => {
-  const planned = await start({ app: 'shop', goal: 'open my page', subGoals: ['open-my-page'], baseUrl: preview.url });
+  const planned = await start({ app: 'shop', goal: 'open my page', flow: 'open-my-page', baseUrl: preview.url });
   assert.equal(planned.status, 'planned', JSON.stringify(planned));
-  const out = await runPlan(planned.runId, { values });
+  const out = await runGoal(planned.runId, { values });
   assert.equal(out.executed.result.ok, true, JSON.stringify(out.executed.result.steps.filter((s) => !s.ok)));
   assert.ok(out.executed.result.steps.slice(1).every((s) => s.at?.startsWith(preview.url)), 'every step ran on the preview');
-  await assert.rejects(start({ app: 'shop', goal: 'x', subGoals: ['open-my-page'], baseUrl: 'pr-412' }), /http\(s\) address/);
+  await assert.rejects(start({ app: 'shop', goal: 'x', flow: 'open-my-page', baseUrl: 'pr-412' }), /http\(s\) address/);
 });
 
 test('promote: the branch merged, so its copy becomes the main flow', async () => {
@@ -158,7 +182,9 @@ test('promote: the branch merged, so its copy becomes the main flow', async () =
   const { flows } = await collections();
   const all = await flows.find({ app: 'shop', slug: 'open-my-page' }).toArray();
   assert.equal(all.length, 1, 'one flow left');
+  assert.equal(await flows.countDocuments({ app: 'shop', variantOf: 'open-my-page' }), 0, 'and no copy');
   assert.equal(all[0]!.variant, undefined);
+  assert.equal(all[0]!.variantOf, undefined);
   assert.equal(all[0]!.steps[4]!.name, 'Cart');
   await assert.rejects(promoteVariant('shop', 'open-my-page', 'feature/cart'), /no variant/);
   const segOnly = await distillRequest('shop', 'open-my-page');

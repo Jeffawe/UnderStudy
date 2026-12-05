@@ -309,8 +309,9 @@ test('a failed assertion names the locator and says what it saw — the visible 
   assert.match(click.error!, /#nothing-here/, 'a click that fails names its locator too');
 });
 
-test('editing a saved flow: a person\'s step or a wait goes in, it is unproven again, and its segments keep their steps', { timeout: 60_000 }, async () => {
+test('editing: a step goes in, it is unproven again; a distilled flow is made of its segments, so a step inside one goes in that segment, and the flow runs it', { timeout: 60_000 }, async () => {
   const { editFlow } = await import('../src/flows/save.js');
+  const { assemble } = await import('../src/flows/assemble.js');
   const u = shop.url;
   const rec = buildRecording({ source: 'live', origin: 'edit', appSlug: 'shop', startUrl: u }, [
     { seq: 0, ts: 0, action: 'goto', url: u, resolution: 'synthesized' },
@@ -320,31 +321,35 @@ test('editing a saved flow: a person\'s step or a wait goes in, it is unproven a
   ]);
   const fake = { ok: true, steps: [], sigSequence: [], signals: [], durationMs: 0 } as unknown as Parameters<typeof saveFlow>[1];
   await saveFlow(rec, fake, { title: 'Edit me' });
+
+  await assert.rejects(editFlow('shop', 'edit-me', [{ before: 9, step: { action: 'fill', value: 'x' } }]), /before must be a step index.*\n.*action must be one of click, goto, code, human, assert, wait_response/s);
+  await assert.rejects(editFlow('shop', 'edit-me', [{ before: 1, step: { action: 'click', value: 'x' } }]), /a click needs role and name/);
+  await assert.rejects(editFlow('shop', 'edit-me', [{ before: 1, step: { action: 'goto', value: 'shop/cart' } }]), /must be an http\(s\) address/);
+  await assert.rejects(editFlow('shop', 'edit-me', [{ before: 1, step: { action: 'human', value: 'x', hints: { force: true } } }]), /hints can't have force \(it can have untilText, untilUrl, untilResponse\)/);
+
   const { saveDistilled } = await import('../src/flows/distill.js');
   await saveDistilled('shop', 'edit-me', {
     intent: 'edit me', outcome: 'edited', preconditions: [],
     segments: [{ slug: 'edit-me-start', title: 'Start', intent: 'start', stepRange: [0, 2] }, { slug: 'edit-me-end', title: 'End', intent: 'end', stepRange: [2, 4] }],
   });
 
-  await assert.rejects(editFlow('shop', 'edit-me', [{ before: 9, step: { action: 'click', value: 'x' } }]), /before must be a step index.*\n.*action must be one of human, assert, wait_response/s);
-  await assert.rejects(editFlow('shop', 'edit-me', [{ before: 1, step: { action: 'human', value: 'x', hints: { force: true } } }]), /hints can't have force \(it can have untilText, untilUrl, untilResponse\)/);
-
-  const flow = await editFlow('shop', 'edit-me', [
-    { before: 1, step: { action: 'human', value: 'Approve it', hints: { untilText: 'Approved' } } },
-    { before: 3, step: { action: 'wait_response', value: '/api/visits', hints: { status: 201 } } },
-  ]);
-  assert.deepEqual(flow.steps.map((s) => s.name ?? s.action), ['goto', 'human', 'One', 'Two', 'wait_response', 'Three']);
+  // Inside a segment: not on the flow made of it.
+  const human = { action: 'human', value: 'Approve it', hints: { untilText: 'Approved' } };
+  await assert.rejects(editFlow('shop', 'edit-me', [{ before: 1, step: human }]), /step 1 comes from 'edit-me-start'/);
+  // Between its segments: its own.
+  const flow = await editFlow('shop', 'edit-me', [{ before: 2, step: { action: 'wait_response', value: '/api/visits', hints: { status: 201 } } }]);
+  assert.deepEqual(flow.steps.map((s) => s.name ?? s.action), ['goto', 'One', 'wait_response', 'Two', 'Three']);
   assert.equal(flow.proven, false);
-  assert.match(flow.unprovenBecause!, /edited: 2 step\(s\) added/);
-
+  assert.match(flow.unprovenBecause!, /edited: 1 step\(s\) added/);
   const { flows } = await collections();
-  const start = (await flows.findOne({ app: 'shop', slug: 'edit-me-start' }))!;
-  const end = (await flows.findOne({ app: 'shop', slug: 'edit-me-end' }))!;
-  assert.deepEqual(start.from!.steps, [0, 3], 'the person\'s step landed inside it');
+  assert.deepEqual((await flows.findOne({ app: 'shop', slug: 'edit-me' }))!.parts!.map((p) => ('flow' in p ? p.flow : 'own')), ['edit-me-start', 'own', 'edit-me-end']);
+
+  // In the segment itself: the flow made of it runs it at once, and must be proven again.
+  const start = await editFlow('shop', 'edit-me-start', [{ before: 1, step: human }]);
   assert.deepEqual(start.steps.map((s) => s.name ?? s.action), ['goto', 'human', 'One']);
-  assert.equal(start.proven, false);
-  assert.deepEqual(end.from!.steps, [3, 6]);
-  assert.deepEqual(end.steps.map((s) => s.name ?? s.action), ['Two', 'wait_response', 'Three']);
+  const parent = (await flows.findOne({ app: 'shop', slug: 'edit-me' }))!;
+  assert.deepEqual((await assemble(parent)).steps.map((s) => s.name ?? s.action), ['goto', 'human', 'One', 'wait_response', 'Two', 'Three']);
+  assert.match(parent.unprovenBecause!, /'edit-me-start', which it is built from, changed/);
 });
 
 test('a changed path that passes is not history until someone accepts it; accepted once, it is the new normal', { timeout: 180_000 }, async () => {

@@ -22,7 +22,8 @@ const { execute } = await import('../src/flows/execute.js');
 const { varsOf, fillText, bindStep, matchTemplate, overridesOf } = await import('../src/core/vars.js');
 const { withIds } = await import('../src/core/step-ids.js');
 const { applyEdits } = await import('../src/flows/steps.js');
-const { alignToBase, rebuild, extendRecording } = await import('../src/flows/extend.js');
+const { alignToParts, recipeFrom, alignRecording, convertExtends } = await import('../src/flows/parts.js');
+const { assemble } = await import('../src/flows/assemble.js');
 import type { Step } from '../src/store/types.js';
 import { startFixtureApp, type FixtureApp } from './fixture-app.js';
 
@@ -98,7 +99,6 @@ test('pure: edits — by index or id, all numbered as the flow is now, every pro
   assert.equal(out.steps[1]!.exact, true);
   assert.equal(out.steps[1]!.id, steps[1]!.id, 'a changed step keeps its id');
   assert.equal(out.steps[3]!.value, '{{member}}');
-  assert.deepEqual(out.origin, [0, 1, undefined, 3], 'where each step was before');
   assert.ok(out.steps[2]!.id, 'an added step gets an id');
 
   const bad = applyEdits(steps, [
@@ -120,30 +120,32 @@ test('pure: edits — by index or id, all numbered as the flow is now, every pro
   assert.match(secret.problems[0]!, /looks like a password field/, 'a password never becomes a stored value');
 });
 
-test('pure: lining a recording up against the flow it extends, and rebuilding when that flow changes', () => {
+test('pure: lining a recording up against the flows it is built from: each whole, its own steps between, never inside', () => {
   const base = { slug: 'answer', steps: withIds([step('goto', { value: 'http://x/intake' }), step('check', { role: 'radio', name: '{{answer}}' }), step('click', { role: 'button', name: 'Continue' })]), vars: { answer: 'Yes' } };
-  const got = [step('goto', { value: 'http://x/intake' }), step('check', { role: 'radio', name: 'Yes' }), step('select', { role: 'combobox', name: 'Which bundle?', value: 'Family' }), step('click', { role: 'button', name: 'Continue' })];
-  const a = alignToBase(base, got);
+  const after = [step('goto', { value: 'http://x/intake' }), step('check', { role: 'radio', name: 'Yes' }), step('click', { role: 'button', name: 'Continue' }), step('select', { role: 'combobox', name: 'Which bundle?', value: 'Family' })];
+  const a = alignToParts([base], after);
   assert.deepEqual(a.problems, []);
-  assert.deepEqual(a.caught, { answer: 'Yes' }, 'the recording says what the base\'s variable was');
-  assert.deepEqual(a.steps.map((s) => s.id), [base.steps[0]!.id, base.steps[1]!.id, undefined, base.steps[2]!.id], 'the base\'s own steps, and one of its own');
-  assert.equal(a.steps[1]!.name, '{{answer}}', 'the base step as written, variable and all');
+  assert.deepEqual(a.caught, { answer: 'Yes' }, 'the recording says what the part\'s variable was');
+  assert.deepEqual(a.steps.map((s) => s.part ?? 'own'), [0, 0, 0, 'own']);
+  assert.equal(a.steps[1]!.name, '{{answer}}', 'the part\'s step as written, variable and all');
+  const recipe = recipeFrom(a.steps, ['answer']);
+  assert.deepEqual(recipe.map((p) => ('flow' in p ? p.flow : p.steps.map((s) => s.name))), ['answer', ['Which bundle?']], 'stored: the part by name, then its own step');
 
-  const skips = alignToBase(base, [got[0]!, got[2]!, got[3]!]);
+  // Its own step inside the part: a part is used whole.
+  const inside = alignToParts([base], [after[0]!, after[1]!, after[3]!, after[2]!]);
+  assert.match(inside.problems.join(), /inside 'answer' \(select combobox "Which bundle\?"\) — a part is used whole: distill 'answer' finer/);
+  const skips = alignToParts([base], [after[0]!, after[2]!]);
   assert.match(skips.problems[0]!, /doesn't do this step of 'answer': 1 check radio "\{\{answer\}\}"/);
+});
 
-  const child = { steps: withIds(a.steps), extends: { flow: 'answer', inherited: a.inherited } };
-  const own = child.steps[2]!;
-  // The base gets a check added before Continue: the child's own step stays after "Yes".
-  const changed = { steps: withIds([...base.steps.slice(0, 2), step('wait_text', { value: 'Which bundle?' }), base.steps[2]!]), vars: base.vars };
-  const next = rebuild(changed, child);
-  assert.deepEqual(next.lost, []);
-  assert.deepEqual(next.steps.map((s) => s.name ?? s.action), ['goto', '{{answer}}', 'Which bundle?', 'wait_text', 'Continue']);
-  assert.equal(next.steps[2], own);
-  assert.deepEqual(next.vars, { answer: 'Yes' });
-  // The base drops "Yes": the child's step has nowhere to go, and nothing is guessed.
-  const without = { steps: [base.steps[0]!, base.steps[2]!] };
-  assert.deepEqual(rebuild(without, child).lost, [base.steps[1]!.id]);
+test('pure: two parts that share steps (a login in both) are told apart by which part they came from', () => {
+  const login = { slug: 'log-in', steps: withIds([step('goto', { value: 'http://x/' }), step('click', { role: 'button', name: 'Log in' })]) };
+  const buy = { slug: 'buy', steps: withIds([step('goto', { value: 'http://x/' }), step('click', { role: 'button', name: 'Log in' }), step('click', { role: 'button', name: 'Buy' })]) };
+  const got = [...login.steps, step('click', { role: 'link', name: 'Home' }), ...buy.steps].map(({ id: _i, ...s }) => s);
+  const a = alignToParts([login, buy], got);
+  assert.deepEqual(a.problems, []);
+  assert.deepEqual(a.steps.map((s) => s.part ?? 'own'), [0, 0, 'own', 1, 1, 1]);
+  assert.deepEqual(recipeFrom(a.steps, ['log-in', 'buy']).map((p) => ('flow' in p ? p.flow : 'own')), ['log-in', 'own', 'buy']);
 });
 
 test('a repair is one edit: the app renamed an answer, the step is changed, and a replay proves it', { timeout: 90_000 }, async () => {
@@ -195,61 +197,94 @@ test('a variable: one flow picks any bundle, the default is what it was proven w
   assert.match(stale.why, /last run with bundle="Premium" failed/, 'which pick broke, not just that something did');
 });
 
-test('a flow that extends another: its own steps go between that flow\'s, and follow it when it changes', { timeout: 150_000 }, async () => {
+test('a flow built from another stores the recipe; a change to the part runs in it at once, and it and flows built on it must be proven again', { timeout: 200_000 }, async () => {
   const { flows } = await collections();
   await saveProven(intake('base'), 'Answer yes', 'answer-yes');
 
-  const missing = intake('skips', 'Starter');
-  missing.events.splice(1, 1); // never answers Yes
-  await assert.rejects(extendRecording(missing, 'answer-yes', { slug: 'answer-with-bundle' }), /doesn't do this step of 'answer-yes': 1 check radio "Yes"/);
+  // The whole path, recorded: the part's steps, then one of its own.
+  const rec = intake('child', 'Starter');
+  const pick = rec.events.splice(2, 1)[0]!; // the select, moved after Continue
+  rec.events.push({ ...pick, seq: rec.events.length, ts: rec.events.length });
+  rec.events.forEach((e, i) => { e.seq = i; e.ts = i; });
+  const inside = intake('inside', 'Starter'); // the select between Yes and Continue: inside the part
+  await assert.rejects(alignRecording(inside, ['answer-yes'], { slug: 'answer-with-bundle' }), /inside 'answer-yes'/);
 
-  const ext = await extendRecording(intake('child', 'Starter'), 'answer-yes', { slug: 'answer-with-bundle' });
-  const out = await proveAndSave(ext.recording, { title: 'Answer with a bundle', slug: 'answer-with-bundle', extends: ext.extends });
-  assert.equal(out.saved, true);
-  const child = out.saved ? out.flow : undefined;
-  const base = (await flows.findOne({ app: 'shop', slug: 'answer-yes' }))!;
-  assert.deepEqual(child!.extends?.inherited, base.steps.map((s) => s.id));
-  assert.deepEqual(child!.steps.map((s) => s.name ?? s.action), ['goto', 'Yes', 'Which bundle?', 'Continue']);
+  const ext = await alignRecording(rec, ['answer-yes'], { slug: 'answer-with-bundle' });
+  const out = await proveAndSave(ext.recording, { title: 'Answer with a bundle', slug: 'answer-with-bundle', parts: ext.parts });
+  assert.equal(out.saved, true, JSON.stringify(out.proven?.result.steps.filter((s) => !s.ok)));
+  const stored = (await flows.findOne({ app: 'shop', slug: 'answer-with-bundle' }))!;
+  assert.deepEqual(stored.steps, [], 'no copies: the recipe is stored');
+  assert.deepEqual(stored.parts!.map((p) => ('flow' in p ? p.flow : p.steps.map((s) => s.name))), ['answer-yes', ['Which bundle?']]);
   const r = await recall('shop', 'answer-with-bundle', { withSteps: true });
-  assert.equal(r.extends, 'answer-yes');
-  assert.deepEqual(r.steps!.map((s) => s.from ?? 'own'), ['answer-yes', 'answer-yes', 'own', 'answer-yes']);
+  assert.deepEqual(r.builtOn, ['answer-yes']);
+  assert.deepEqual(r.steps!.map((s) => s.from ?? 'own'), ['answer-yes', 'answer-yes', 'answer-yes', 'own']);
 
-  // Cut into segments: when the base changes, they keep their steps.
-  const { saveDistilled } = await import('../src/flows/distill.js');
-  await saveDistilled('shop', 'answer-with-bundle', {
-    intent: 'answer with a bundle', outcome: 'answered', preconditions: [],
-    segments: [{ slug: 'say-yes', title: 'Say yes', intent: 'say yes', stepRange: [0, 2] }, { slug: 'pick-and-go-on', title: 'Pick and go on', intent: 'pick', stepRange: [2, 4] }],
-  });
+  // Any depth: a flow built on the child, with a check of its own.
+  const { buildFromParts } = await import('../src/flows/parts.js');
+  const { checkStep } = await import('../src/flows/save.js');
+  const grand = await buildFromParts('shop', ['answer-with-bundle', { action: 'assert', role: 'button', name: 'Continue', hints: { assert: 'visible' } }], { slug: 'answer-and-check', ownStep: checkStep });
+  assert.equal((await proveAndSave(grand.recording, { title: 'Answer and check', slug: 'answer-and-check', parts: grand.parts })).saved, true);
+  // Never built on itself, however far down.
+  await assert.rejects(alignRecording(intake('loop'), ['answer-and-check'], { slug: 'answer-yes' }), /can't be built on itself/);
+  // Its part's steps are the part's to change.
+  await assert.rejects(editFlow('shop', 'answer-with-bundle', { edit: [{ at: 2, remove: true }] }), /step 2 comes from 'answer-yes'/);
 
-  // One level only.
-  await assert.rejects(extendRecording(intake('grandchild', 'Starter'), 'answer-with-bundle', { slug: 'deeper' }), /extends 'answer-yes' itself/);
-  // Its inherited steps are the base's to change.
-  await assert.rejects(editFlow('shop', 'answer-with-bundle', { edit: [{ at: 3, remove: true }] }), /step 3 comes from 'answer-yes'/);
-
-  // The base changes: the child is rebuilt, with its own step still after "Yes", and must be proven again.
+  // The part changes: nothing is rebuilt, the flows built on it run the new step at once, and must be proven again.
   await editFlow('shop', 'answer-yes', { add: [{ before: 2, step: { action: 'assert', role: 'button', name: 'Continue', hints: { assert: 'enabled' } } }] });
-  const rebuilt = (await flows.findOne({ app: 'shop', slug: 'answer-with-bundle' }))!;
-  assert.deepEqual(rebuilt.steps.map((s) => s.name ?? s.action), ['goto', 'Yes', 'Which bundle?', 'Continue', 'Continue']);
-  assert.equal(rebuilt.steps[3]!.action, 'assert');
-  assert.equal(rebuilt.proven, false);
-  assert.match(rebuilt.unprovenBecause!, /'answer-yes', the flow it extends, changed/);
-  const sayYes = (await flows.findOne({ app: 'shop', slug: 'say-yes' }))!;
-  const pick = (await flows.findOne({ app: 'shop', slug: 'pick-and-go-on' }))!;
-  assert.deepEqual(sayYes.from!.steps, [0, 2]);
-  assert.notEqual(sayYes.proven, false, 'nothing changed in it');
-  assert.deepEqual(pick.from!.steps, [2, 5], 'the base\'s new check landed inside it');
-  assert.deepEqual(pick.steps.map((s) => s.action), ['select', 'assert', 'click']);
-  assert.equal(pick.proven, false);
+  for (const slug of ['answer-with-bundle', 'answer-and-check']) {
+    const f = (await flows.findOne({ app: 'shop', slug }))!;
+    assert.equal(f.proven, false, slug);
+    assert.match(f.unprovenBecause!, /which it is built from, changed/);
+    assert.deepEqual(f.steps, [], 'still no copies');
+  }
+  const whole = await assemble((await flows.findOne({ app: 'shop', slug: 'answer-and-check' }))!);
+  assert.deepEqual(whole.steps.map((s) => s.name ?? s.action), ['goto', 'Yes', 'Continue', 'Continue', 'Which bundle?', 'Continue'], 'the part\'s new check, two levels up');
   const proved = await proveFlow('shop', 'answer-with-bundle');
   assert.equal(proved.result.ok, true, proved.result.steps.find((s) => !s.ok)?.error);
   assert.notEqual(proved.flow.proven, false);
+  // Its own step, edited, stays in its recipe; the part is untouched.
+  await editFlow('shop', 'answer-with-bundle', { edit: [{ at: 4, set: { value: 'Family' } }] });
+  const edited = (await flows.findOne({ app: 'shop', slug: 'answer-with-bundle' }))!;
+  assert.equal(edited.parts!.length, 2);
+  assert.equal((await flows.findOne({ app: 'shop', slug: 'answer-yes' }))!.steps.length, 4);
+});
 
-  // The base loses the step the child's own step comes after: never guessed.
-  await editFlow('shop', 'answer-yes', { edit: [{ at: 1, remove: true }] });
-  const orphan = (await flows.findOne({ app: 'shop', slug: 'answer-with-bundle' }))!;
-  assert.equal(orphan.extends?.lost?.length, 1);
-  assert.match(orphan.unprovenBecause!, /no longer has the step/);
-  assert.deepEqual(orphan.steps.map((s) => s.name ?? s.action), rebuilt.steps.map((s) => s.name ?? s.action), 'its last steps are kept, not rebuilt without the anchor');
+test('on a branch, a flow built from parts uses the branch\'s copy of each part that has one — nothing saved twice', async () => {
+  const { flows } = await collections();
+  const main = (await flows.findOne({ app: 'shop', slug: 'answer-yes' }))!;
+  const fake = { ok: true, steps: [], sigSequence: [], signals: [], durationMs: 0 } as never;
+  const copy = recordingFrom({ ...main, steps: main.steps.map((s) => (s.name === 'Yes' ? { ...s, name: 'Yes, I have one' } : s)) });
+  await saveFlow(copy, fake, { title: 'Answer yes', slug: 'answer-yes', variant: 'pr-1', unproven: 'test copy' });
+  const built = (await flows.findOne({ app: 'shop', slug: 'answer-with-bundle' }))!;
+  const onMain = await assemble(built);
+  const onBranch = await assemble(built, 'pr-1');
+  assert.ok(onMain.steps.some((s) => s.name === 'Yes'));
+  assert.ok(onBranch.steps.some((s) => s.name === 'Yes, I have one'), 'the branch copy of the part, without a branch copy of the flow');
+  assert.ok(onBranch.steps.some((s) => s.name === 'Which bundle?'), 'and its own steps as they are');
+  await flows.deleteOne({ app: 'shop', slug: 'answer-yes@pr-1' });
+});
+
+test('a flow saved to extend one other before parts existed: built from it now, or (own steps inside it) kept as it was and says so', async () => {
+  const { flows } = await collections();
+  const base = (await flows.findOne({ app: 'shop', slug: 'answer-yes' }))!;
+  const inherited = base.steps.map((s) => s.id!);
+  const now = new Date();
+  const doc = (slug: string, steps: typeof base.steps) => ({ ...base, _id: undefined, slug, steps, extends: { flow: 'answer-yes', inherited }, createdAt: now }) as never;
+  const own = { action: 'wait_text', value: 'Done', url: base.startUrl, resolution: 'synthesized', id: 'own1' } as never;
+  const { _id: _a, ...b } = doc('old-after', [...base.steps, own]) as { _id?: unknown };
+  const { _id: _c, ...c } = doc('old-inside', [base.steps[0]!, own, ...base.steps.slice(1)]) as { _id?: unknown };
+  await flows.insertOne(b as never);
+  await flows.insertOne(c as never);
+  await convertExtends();
+  const after = (await flows.findOne({ app: 'shop', slug: 'old-after' }))!;
+  assert.deepEqual(after.parts?.map((p) => ('flow' in p ? p.flow : 'own')), ['answer-yes', 'own']);
+  assert.deepEqual(after.steps, []);
+  const kept = (await flows.findOne({ app: 'shop', slug: 'old-inside' }))!;
+  assert.equal(kept.parts, undefined);
+  assert.equal(kept.steps.length, base.steps.length + 1, 'its own steps, kept');
+  assert.match(kept.unprovenBecause!, /no longer follows that flow/);
+  for (const slug of ['old-after', 'old-inside']) assert.equal((await flows.findOne({ app: 'shop', slug }) as unknown as { extends?: unknown }).extends, undefined);
+  for (const slug of ['old-after', 'old-inside']) await flows.deleteOne({ app: 'shop', slug });
 });
 
 test('script import reads `${name}` as a variable, defaulting to the script\'s own const; export writes it back the same way', async () => {

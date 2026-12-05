@@ -193,7 +193,7 @@ test('a session started with a variant saves to that variant, and the main flow 
   }
   const mainAfter = await flows.findOne({ app: 'shop', slug: 'answer-the-intake', variant: { $exists: false } });
   assert.deepEqual(mainAfter!.steps, mainBefore!.steps, 'the main flow is untouched');
-  assert.equal((await flows.findOne({ app: 'shop', slug: 'answer-the-intake', variant: 'pr-7' }))!.steps[5]!.name, 'No');
+  assert.equal((await flows.findOne({ app: 'shop', slug: 'answer-the-intake@pr-7' }))!.steps[5]!.name, 'No');
 });
 
 test('a page that changed since it was last seen: a session says how, and recall warns about the flow that uses it', { timeout: 120_000 }, async () => {

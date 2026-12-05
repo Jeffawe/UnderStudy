@@ -28,6 +28,16 @@ import { existsSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join } from 'node:path';
 import type ts from 'typescript';
 import { driverModule } from '../../store/drivers.js';
+import { VAR_NAME, varsOf } from '../../core/vars.js';
+import {
+  buildRecording,
+  redactValue,
+  type RawEvent,
+  type RawRecording,
+  type RecordedAction,
+  type NameLookup,
+  LOOKUP_METHOD,
+} from '../../core/recording.js';
 
 /**
  * TypeScript's parser, loaded the first time a script is read. The package is
@@ -41,14 +51,6 @@ async function loadTypescript(): Promise<void> {
   const m = await driverModule<{ default?: typeof ts } & typeof ts>('typescript', 'reading a Playwright script', 'Reading a Playwright script needs typescript');
   TS = m.default ?? m;
 }
-import { VAR_NAME, varsOf } from '../../core/vars.js';
-import {
-  buildRecording,
-  redactValue,
-  type RawEvent,
-  type RawRecording,
-  type RecordedAction,
-} from '../../core/recording.js';
 
 /** Playwright locator factories we understand, and what each contributes. */
 type LocatorBit = {
@@ -71,16 +73,8 @@ type LocatorBit = {
   by?: NameLookup;
 };
 
-/** The name-based lookups other than text, as stored in `hints.by`. */
-export type NameLookup = 'placeholder' | 'label' | 'title' | 'alt';
-
-const NAME_LOOKUPS: Record<string, NameLookup | undefined> = {
-  getByPlaceholder: 'placeholder',
-  getByLabel: 'label',
-  getByTitle: 'title',
-  getByAltText: 'alt',
-  getByText: undefined,
-};
+/** `getByLabel` → 'label': the lookup a method is, as stored in `hints.by` (none for getByText). */
+const NAME_LOOKUPS = Object.fromEntries(Object.entries(LOOKUP_METHOD).map(([by, method]) => [method, by as NameLookup]));
 
 /**
  * Playwright's assertions and waits that a recording keeps, and what each
@@ -102,14 +96,9 @@ const NAME_LOOKUPS: Record<string, NameLookup | undefined> = {
  *
  * `{ timeout: n }` on any of them, or on a wait, becomes `hints.timeoutMs`:
  * that one step may wait longer — the honest form of a sleep before it.
+ *
+ * AssertKind is what an `assert` step checks, in `hints.assert`.
  */
-export const KEPT_ASSERTIONS = [
-  'toHaveURL', 'toHaveTitle', 'toBeVisible', 'toBeHidden', 'toHaveText',
-  'toContainText', 'toHaveValue', 'toBeChecked', 'toBeEnabled', 'toBeDisabled',
-  'toBeEditable', 'toBeFocused', 'waitForURL', 'waitForSelector',
-] as const;
-
-/** What an `assert` step checks, in `hints.assert`. */
 export type AssertKind = 'visible' | 'hidden' | 'text' | 'contains' | 'value' | 'checked' | 'unchecked' | 'title'
   // Page-ready checks: a control that is there but not usable yet ("Sign in"
   // stays disabled until the app has loaded) is what made scripts sleep.
@@ -165,6 +154,67 @@ const UNEXPRESSIBLE = new Set([
   'setChecked', 'clear', 'selectText', 'waitForTimeout', 'waitForFunction',
   'addStyleTag', 'addScriptTag', 'route', 'unroute',
 ]);
+
+/**
+ * Calls kept as a code step (action 'code'): the statement is run as written.
+ * Those above, and those that used to vanish without a word — a handler for a
+ * dialog, going back, reloading, the keyboard, a call to the server.
+ */
+const CODE_CALLS = new Set([
+  ...UNEXPRESSIBLE, 'on', 'once', 'off', 'goBack', 'goForward', 'reload', 'addInitScript', 'exposeFunction',
+  'setExtraHTTPHeaders', 'addCookies', 'clearCookies', 'setViewportSize', 'routeFromHAR', 'grantPermissions', 'setOffline',
+]);
+
+/** Statements that decide as they run how often their page calls happen: kept whole, as code. */
+const CONTROL_FLOW = (n: ts.Node) =>
+  TS.isIfStatement(n) || TS.isForStatement(n) || TS.isForOfStatement(n) || TS.isForInStatement(n)
+  || TS.isWhileStatement(n) || TS.isDoStatement(n) || TS.isTryStatement(n) || TS.isSwitchStatement(n);
+
+/** What a test's code has in scope that a code step has too (core/replay.ts, runCode). */
+const IN_SCOPE = new Set(['page', 'context', 'request', 'expect']);
+
+/** The tests a file defines: `test('…', async () => …)`, `it(…)`, `test.only(…)`. One file is one flow. */
+function testsIn(file: ts.SourceFile): string[] {
+  const names: string[] = [];
+  const visit = (n: ts.Node) => {
+    if (TS.isCallExpression(n) && n.arguments.length >= 2) {
+      const callee = n.expression.getText();
+      const last = n.arguments[n.arguments.length - 1]!;
+      if (/^(test|it)(\.only)?$/.test(callee) && (TS.isArrowFunction(last) || TS.isFunctionExpression(last))) {
+        names.push(text(n.arguments[0]!) ?? '(unnamed)');
+      }
+    }
+    TS.forEachChild(n, visit);
+  };
+  visit(file);
+  return names;
+}
+
+/** Every name declared anywhere in `node`: variables, parameters, functions, destructured bindings. */
+function declaredIn(node: ts.Node): Set<string> {
+  const names = new Set<string>();
+  const visit = (n: ts.Node) => {
+    if ((TS.isVariableDeclaration(n) || TS.isParameter(n) || TS.isBindingElement(n) || TS.isFunctionDeclaration(n)) && n.name && TS.isIdentifier(n.name)) names.add(n.name.text);
+    TS.forEachChild(n, visit);
+  };
+  visit(node);
+  return names;
+}
+
+/** Names a statement reads, but not as a property (`x.name`) or a key (`{ name: … }`). */
+function namesUsed(node: ts.Node): Set<string> {
+  const names = new Set<string>();
+  const visit = (n: ts.Node) => {
+    if (TS.isIdentifier(n)) {
+      const p = n.parent;
+      const isProp = p && ((TS.isPropertyAccessExpression(p) && p.name === n) || (TS.isPropertyAssignment(p) && p.name === n));
+      if (!isProp) names.add(n.text);
+    }
+    TS.forEachChild(n, visit);
+  };
+  visit(node);
+  return names;
+}
 
 /**
  * Recognise the one `evaluate` shape worth reading rather than warning about:
@@ -734,6 +784,11 @@ export async function parseScriptSource(
   const dropped: string[] = [];
   const consts = literalConsts(sourceFile);
   const fromEnv = envConsts(sourceFile);
+  const tests = testsIn(sourceFile);
+  if (tests.length > 1) {
+    throw new Error(`${basename(filePath)} has ${tests.length} tests (${tests.slice(0, 4).map((t) => `"${t}"`).join(', ')}${tests.length > 4 ? ', …' : ''}) — one flow is one test: save each from its own file, or its own code`);
+  }
+  const declaredInFile = declaredIn(sourceFile);
 
   // A static read cannot know which page it is on, so the last goto (or literal
   // URL wait) stands in. Anything before the first goto is attributed to the
@@ -750,6 +805,47 @@ export async function parseScriptSource(
    * login that hasn't finished yet then fails somewhere that says nothing about it.
    */
   const refuse = (why: string, node: ts.Node) => warnings.push(`${why}: ${snippet(node)}`);
+
+  /**
+   * A statement kept as code: run as written, with `page`, `context`,
+   * `request` and `expect`. A literal const it reads from outside comes with
+   * it; anything else from outside can't, and refuses the save.
+   */
+  const pushCode = (node: ts.Node) => {
+    const inside = declaredIn(node);
+    const outside = [...namesUsed(node)].filter((n) => !inside.has(n) && !IN_SCOPE.has(n) && declaredInFile.has(n));
+    const prelude: string[] = [];
+    for (const n of outside) {
+      if (consts.has(n)) prelude.push(`const ${n} = ${JSON.stringify(consts.get(n))};`);
+      else if (fromEnv.has(n)) prelude.push(`const ${n} = process.env[${JSON.stringify(fromEnv.get(n))}] ?? '';`);
+      else return refuse(`kept as code, but it reads "${n}", which is set outside it — set it inside, or inline it`, node);
+    }
+    events.push({
+      seq: events.length, ts: events.length, action: 'code', value: [...prelude, node.getText()].join('\n'),
+      url: currentUrl, resolution: 'script-literal',
+    });
+  };
+  /** Does this statement call something no other step can say? */
+  const needsCode = (node: ts.Node): boolean => {
+    if (CONTROL_FLOW(node)) return /\b(page|context|request)\b/.test(node.getText());
+    if (!TS.isExpressionStatement(node) && !TS.isVariableStatement(node)) return false;
+    let found = false;
+    const visit = (n: ts.Node) => {
+      if (found) return;
+      if (TS.isCallExpression(n) && TS.isPropertyAccessExpression(n.expression)) {
+        const method = n.expression.name.text;
+        const root = n.expression.getText().split('.')[0];
+        // The one evaluate shape that is a step of its own: scrolling a pane.
+        if (CODE_CALLS.has(method) && !(method.startsWith('evaluate') && scrollContainerFrom(n))) found = true;
+        else if (root === 'request' || /^page\.(keyboard|mouse)\./.test(n.expression.getText())) found = true;
+      }
+      // A function it defines (a test's body, a callback) holds statements of its own, read one by one.
+      if (TS.isArrowFunction(n) || TS.isFunctionExpression(n)) return;
+      TS.forEachChild(n, visit);
+    };
+    visit(node);
+    return found;
+  };
 
   /** A URL wait, from `waitForURL(x)` or `expect(page).toHaveURL(x)`. */
   const pushWaitUrl = (arg: ts.Expression | undefined, node: ts.Node, more: Record<string, unknown> = {}) => {
@@ -870,6 +966,12 @@ export async function parseScriptSource(
   };
 
   const visit = (node: ts.Node): void => {
+    // CODE THAT ISN'T ONE STEP PER LINE. A loop or a branch runs its page calls
+    // as many times as it decides while running, and a mock, a call to the
+    // server or a dialog handler is no page action at all. Read as steps, each
+    // became a different test (a loop's body once, a branch always taken, a
+    // handler gone). Kept whole and run as written instead.
+    if (needsCode(node)) { pushCode(node); return; }
     if (TS.isVariableDeclaration(node) && TS.isIdentifier(node.name) && node.initializer && TS.isCallExpression(node.initializer)
       && TS.isPropertyAccessExpression(node.initializer.expression) && node.initializer.expression.name.text === 'waitForResponse') {
       deferred.set(node.name.text, { call: node.initializer, at: events.length });
@@ -972,7 +1074,7 @@ export async function parseScriptSource(
       }
 
       // ASSERTIONS. These used to vanish without a word, leaving a flow that
-      // only proved its buttons exist. See KEPT_ASSERTIONS.
+      // only proved its buttons exist. Which are kept: see AssertKind.
       const ex = expectCall(node);
       if (ex) {
         visitExpect(node, ex);

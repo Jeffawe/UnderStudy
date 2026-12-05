@@ -24,7 +24,7 @@ import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
-import { openLease, type BrowserLease } from '../../core/browser.js';
+import { openLease } from '../../core/browser.js';
 import { computeSig, parseAria } from '../../core/sig.js';
 import type { StorageState } from '../../core/auth-cache.js';
 import {
@@ -49,9 +49,7 @@ export interface LiveRecordOptions {
   /**
    * Start the browser from a saved session instead of a cold one.
    *
-   * Opaque here on purpose: the recorder does not read the session cache, it is
-   * handed a payload. Same reasoning as `lessonsFor` and `visualCheck` on
-   * ReplayOptions — capture stays ignorant of where things are stored.
+   * Handed in: the recorder doesn't read the session cache.
    */
   storageState?: StorageState;
   /**
@@ -88,32 +86,6 @@ export interface LiveRecordOptions {
     page: Page;
     sig: string;
   }) => Promise<{ sessionSaved?: boolean } | void>;
-  /**
-   * Record in a browser someone else owns, instead of launching one.
-   *
-   * The lease is never closed here — the owner closes it.
-   */
-  lease?: BrowserLease;
-  /**
-   * Walk a prelude AFTER the capture machinery is installed and BEFORE arming.
-   *
-   * THIS IS WHY IT LIVES HERE AND NOT IN THE CALLER. `addInitScript` only runs
-   * on new documents, so a listener installed after the prelude has navigated
-   * never runs on the page the operator is looking at — silently. Ordering the
-   * install before the prelude is the whole correctness argument, and a caller
-   * that had to remember it would eventually forget.
-   *
-   * The gate does the rest: capture is disarmed throughout, exactly as it is
-   * while a human drives to a starting point by hand. A prelude is just that
-   * journey, driven programmatically.
-   */
-  beforeArm?: (lease: BrowserLease) => Promise<void>;
-  /**
-   * The flow slugs `beforeArm` walked, recorded on the recording as its entry
-   * condition. Kept separate from the callback so what gets WRITTEN DOWN is a
-   * plain list, not something inferred from a function that already ran.
-   */
-  preludeSlugs?: string[];
   origin?: string;
   source?: RawRecording['source'];
 }
@@ -238,8 +210,6 @@ export async function recordLive(opts: LiveRecordOptions): Promise<RawRecording>
     drive,
     storageState,
     armWhen,
-    beforeArm,
-    preludeSlugs,
     onArmed,
     // A driven capture needs no window; a human one is the whole point of a window.
     headless = Boolean(drive),
@@ -247,9 +217,7 @@ export async function recordLive(opts: LiveRecordOptions): Promise<RawRecording>
     origin = drive ? 'driven' : 'headed-browser',
   } = opts;
 
-  const ownsLease = !opts.lease;
-  const lease =
-    opts.lease ?? (await openLease({ headless, ...(storageState ? { storageState } : {}) }));
+  const lease = await openLease({ headless, ...(storageState ? { storageState } : {}) });
   const { browser, context } = lease;
 
   const events: RawEvent[] = [];
@@ -260,7 +228,7 @@ export async function recordLive(opts: LiveRecordOptions): Promise<RawRecording>
   // starting point first — see `armWhen`. Events that arrive while this is
   // false are dropped, which is what makes "record the tail, not the whole
   // journey" possible without touching the injected listener at all.
-  let armed = !(armWhen || beforeArm);
+  let armed = !armWhen;
 
   // The binding must exist before the init script runs, or the page calls a
   // function that isn't there.
@@ -314,18 +282,11 @@ export async function recordLive(opts: LiveRecordOptions): Promise<RawRecording>
     });
   }
 
-  // A prelude's own first step is a goto, so navigating here as well would be a
-  // second navigation racing the first for no purpose.
-  if (!beforeArm) await page.goto(startUrl, { waitUntil: 'domcontentloaded' });
+  await page.goto(startUrl, { waitUntil: 'domcontentloaded' });
 
   let entry: RecordingEntry | undefined;
 
-  // THE PRELUDE RUNS HERE: after the listener and the accname bundle are
-  // installed, before the gate opens. Its events are dropped exactly as a
-  // human's are while driving to a starting point by hand.
-  if (beforeArm) await beforeArm(lease);
-
-  if (armWhen || beforeArm) {
+  if (armWhen) {
     // Closing the window is the stop signal everywhere else, so it has to be
     // one here too. Without this race, shutting the browser while we are still
     // waiting to be armed leaves the arm promise pending forever and the
@@ -338,12 +299,12 @@ export async function recordLive(opts: LiveRecordOptions): Promise<RawRecording>
     });
 
     const outcome = await Promise.race([
-      (armWhen ? armWhen(page) : Promise.resolve()).then(() => 'armed' as const),
+      armWhen(page).then(() => 'armed' as const),
       abandoned,
     ]);
 
     if (outcome === 'abandoned') {
-      if (ownsLease) await lease.close();
+      await lease.close();
       // No events at all — the caller's "nothing was recorded" guard reports
       // it and refuses to save, which is exactly right.
       return buildRecording({ source, origin, appSlug, startUrl }, []);
@@ -388,11 +349,7 @@ export async function recordLive(opts: LiveRecordOptions): Promise<RawRecording>
     // one. Arming on a page reachable without either needs nothing, and saying
     // it does would block replay for no reason.
     const needsSession = Boolean(storageState) || Boolean(armedInfo?.sessionSaved);
-    entry = {
-      startState: sig,
-      ...(needsSession ? { requiresSession: true } : {}),
-      ...(preludeSlugs?.length ? { prelude: preludeSlugs } : {}),
-    };
+    entry = { startState: sig, ...(needsSession ? { requiresSession: true } : {}) };
   }
 
   if (drive) {
@@ -427,7 +384,7 @@ export async function recordLive(opts: LiveRecordOptions): Promise<RawRecording>
   }
   await page.waitForTimeout(250).catch(() => {});
 
-  if (ownsLease) await lease.close();
+  await lease.close();
 
   // seq is reassigned densely: events arrive over a binding and a slow
   // resolution can land out of order relative to a fast one.

@@ -14,6 +14,7 @@
 
 import { randomBytes } from 'node:crypto';
 import type { RawEvent } from './recording.js';
+import { align } from './align.js';
 
 type Identified = Pick<RawEvent, 'id' | 'action' | 'role' | 'name' | 'exact' | 'value' | 'valueRef' | 'css' | 'testId' | 'frameHint' | 'hints'>;
 
@@ -32,6 +33,10 @@ export function newStepId(taken: Set<string>): string {
 export const stepKey = (s: Identified): string =>
   JSON.stringify([s.action, s.role ?? '', s.name ?? '', Boolean(s.exact), s.value ?? '', s.valueRef ?? '', s.css ?? '', s.testId ?? '', s.frameHint ?? '', s.hints?.nth ?? '']);
 
+/** Pure: do these two lists of steps do the same things, in the same order? */
+export const sameSteps = (a: ReadonlyArray<Identified>, b: ReadonlyArray<Identified>): boolean =>
+  a.length === b.length && a.every((s, i) => stepKey(s) === stepKey(b[i]!));
+
 /**
  * Pure: every step with an id. A step that has one keeps it; the rest take the
  * id of the step they match in `previous` (lined up by longest common run, so
@@ -41,15 +46,9 @@ export const stepKey = (s: Identified): string =>
 export function withIds<T extends Identified>(steps: T[], previous: ReadonlyArray<Identified> = []): T[] {
   const a = previous.map(stepKey);
   const b = steps.map(stepKey);
-  const lcs = Array.from({ length: a.length + 1 }, () => new Array<number>(b.length + 1).fill(0));
-  for (let i = a.length - 1; i >= 0; i--) for (let j = b.length - 1; j >= 0; j--) {
-    lcs[i]![j] = a[i] === b[j] ? lcs[i + 1]![j + 1]! + 1 : Math.max(lcs[i + 1]![j]!, lcs[i]![j + 1]!);
-  }
   const carried = new Map<number, string>();
-  for (let i = 0, j = 0; i < a.length && j < b.length;) {
-    if (a[i] === b[j]) { if (previous[i]!.id) carried.set(j, previous[i]!.id!); i++; j++; }
-    else if (lcs[i + 1]![j]! >= lcs[i]![j + 1]!) i++;
-    else j++;
+  for (const { i, j } of align(a.length, b.length, (i, j) => a[i] === b[j])) {
+    if (i !== undefined && j !== undefined && previous[i]!.id) carried.set(j, previous[i]!.id!);
   }
   const taken = new Set<string>();
   const out = steps.map((s, j) => {

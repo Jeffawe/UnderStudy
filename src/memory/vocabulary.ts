@@ -1,9 +1,8 @@
 /**
  * The app's vocabulary: every flow and fact, in the words the app's memory
- * already uses. Handed to an agent when it splits a goal into sub-goals or
- * splits a recording into segments, so it reuses those words instead of
- * inventing synonyms — a sub-goal is a search, and it only finds what is
- * phrased like something stored.
+ * already uses. Handed to an agent when it splits a recording into segments,
+ * so it reuses those words (and state names) instead of inventing synonyms —
+ * recall only finds what is phrased like something stored.
  */
 
 import { collections } from '../store/db.js';

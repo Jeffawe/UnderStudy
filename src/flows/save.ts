@@ -10,23 +10,24 @@
  */
 
 import { checkVariant, flowKey, resolveFlow } from './variants.js';
-import type { RawRecording } from '../core/recording.js';
+import { rebase, type RawRecording } from '../core/recording.js';
 import type { ReplayResult } from '../core/replay.js';
 import type { Flow, Step } from '../store/types.js';
 import { collections, ensureSchema } from '../store/db.js';
 import { embed, embedderConfig } from '../store/embed.js';
 import { commitSteps, flowDestructiveReason, type CommitStep } from './destructive.js';
-import { execute, prove, type Executed, type Proven } from './execute.js';
+import { execute, prove, type Executed, type ExecuteOptions, type Proven } from './execute.js';
 import { destructiveControls } from '../memory/notes.js';
-import { forgetSessionById } from '../core/auth-cache.js';
+import { forgetSession } from '../core/auth-cache.js';
 import { recordRun, type RecordedRun } from './runs.js';
 import { applyPlaceholders, type Applied } from '../memory/placeholders.js';
-import { stepKey, withIds } from '../core/step-ids.js';
+import { sameSteps, stepKey, withIds } from '../core/step-ids.js';
 import { varsOf, VAR_NAME, withDefaults } from '../core/vars.js';
-import { applyEdits, type StepEdit } from './steps.js';
-import { inheritedProblems, refreshExtenders } from './extend.js';
-import { moveSegments } from './segments.js';
-import type { FlowExtends } from '../store/types.js';
+import { applyEdits, nthProblem, type StepEdit } from './steps.js';
+import { TIMEOUT_LIMITS } from '../store/app-settings.js';
+import { defined } from '../core/defined.js';
+import { copyProblems, markUsersUnproven, ownVars, recipeFrom } from './parts.js';
+import { assemble, partNames } from './assemble.js';
 
 /** "Log in as a member!" → "log-in-as-a-member" */
 export function slugify(title: string): string {
@@ -38,7 +39,7 @@ export function slugify(title: string): string {
  * `url` is only a guess. A script is read without running it, so each of its
  * steps carries the address of the last `goto` before it — "Pay Now" stamped
  * with the page three clicks earlier. That address feeds the step's
- * fingerprint, the payment-site check and seam questions, so the first replay
+ * fingerprint, the payment-site check and seam suggestions, so the first replay
  * that sees the truth replaces it. Recorded steps already have the truth.
  */
 function observedUrl(step: Pick<Step, 'action' | 'resolution'>, at: string | undefined): string | undefined {
@@ -63,8 +64,20 @@ export function stepsFrom(recording: RawRecording, result?: ReplayResult): Step[
 const stoppedAt = (recording: RawRecording, result: ReplayResult) =>
   result.stoppedBefore === undefined ? undefined : recording.events.findIndex((e) => e.seq === result.stoppedBefore);
 
+/** How a flow that starts signed in is entered: from its saved session. */
+export const entryOf = (flow: Pick<Flow, 'requiresSession' | 'startState' | 'session'>): RawRecording['entry'] | undefined =>
+  flow.requiresSession
+    ? { requiresSession: true, ...(flow.startState ? { startState: flow.startState } : {}), ...(flow.session ? { session: flow.session } : {}) }
+    : undefined;
+
+/** Throws unless `baseUrl` (when given) is an http(s) address. */
+export function checkBaseUrl(baseUrl: string | undefined): void {
+  if (baseUrl !== undefined && !/^https?:\/\/[^/]/.test(baseUrl)) throw new Error(`baseUrl must be an http(s) address, not "${baseUrl}"`);
+}
+
 /** Turn a flow back into a recording that replay can run. */
 export function recordingFrom(flow: Flow): RawRecording {
+  const entry = entryOf(flow);
   return {
     version: 1,
     source: 'import',
@@ -74,9 +87,7 @@ export function recordingFrom(flow: Flow): RawRecording {
     createdAt: flow.updatedAt.toISOString(),
     hash: flow.recording,
     ...(flow.vars ? { vars: flow.vars } : {}),
-    ...(flow.requiresSession
-      ? { entry: { requiresSession: true, ...(flow.startState ? { startState: flow.startState } : {}), ...(flow.session ? { session: flow.session } : {}) } }
-      : {}),
+    ...(entry ? { entry } : {}),
     events: flow.steps.map((s, i) => ({ ...s, seq: i, ts: i })),
   };
 }
@@ -93,8 +104,12 @@ export interface SaveOptions {
   madeBy?: 'user' | 'agent';
   /** Set when it's being kept without a passing replay: why. Marks the flow unproven. */
   unproven?: string;
-  /** It extends another flow (flows/extend.ts): the recording is already lined up against it. */
-  extends?: FlowExtends;
+  /**
+   * It is built from these flows, in order (flows/parts.ts): each step of the
+   * recording that comes from one says which (`part`, an index into this).
+   * What's stored is the recipe — the parts by name, and its own steps.
+   */
+  parts?: string[];
 }
 
 export async function saveFlow(recording: RawRecording, result: ReplayResult, opts: SaveOptions): Promise<Flow> {
@@ -103,13 +118,18 @@ export async function saveFlow(recording: RawRecording, result: ReplayResult, op
   const app = recording.appSlug;
   const slug = opts.slug ?? slugify(opts.title);
   if (!slug) throw new Error(`can't make a flow name from "${opts.title}" — pass --slug`);
+  if (slug.includes('@')) throw new Error(`"${slug}": @ is for a variant's copy — save as '${slug.slice(0, slug.indexOf('@'))}' with variant "${slug.slice(slug.indexOf('@') + 1)}"`);
   const variant = checkVariant(opts.variant);
   const key = flowKey(app, slug, variant);
 
   // Ids carried over from the version this replaces, so whatever points at its steps still does.
-  const previous = await flows.findOne(key, { projection: { steps: 1, vars: 1 } });
+  const previous = await flows.findOne(key, { projection: { steps: 1, vars: 1, parts: 1 } });
   const steps = withIds(stepsFrom(recording, result), previous?.steps);
   const vars = defaultsFor(steps, recording.vars);
+  // Built from parts: the recipe is kept — the parts by name, and its own steps — and its own defaults.
+  const partFlows = opts.parts ? await Promise.all(opts.parts.map(async (p) => { const f = await resolveFlow(app, p, variant); return f ? assemble(f, variant) : null; })) : [];
+  const recipe = opts.parts ? recipeFrom(steps, opts.parts) : undefined;
+  const kept = opts.parts ? ownVars(vars, partFlows.filter((f): f is Flow => Boolean(f)), steps) : vars;
   const why = flowDestructiveReason(withDefaults(steps, vars));
   const upTo = stoppedAt(recording, result);
   const intent = opts.intent ?? opts.title;
@@ -119,8 +139,8 @@ export async function saveFlow(recording: RawRecording, result: ReplayResult, op
 
   const flow: Omit<Flow, '_id' | 'createdAt'> = {
     app,
-    slug,
-    ...(variant ? { variant } : {}),
+    slug: key.slug,
+    ...(variant ? { variant, variantOf: slug } : {}),
     title: opts.title,
     intent,
     kind: 'recording',
@@ -138,9 +158,9 @@ export async function saveFlow(recording: RawRecording, result: ReplayResult, op
     // A replay that stopped before the commit never saw where the flow ends.
     ...(result.sigSequence.length && upTo === undefined ? { endState: result.sigSequence.at(-1)! } : {}),
     ...(upTo !== undefined && !opts.unproven ? { provenUpTo: upTo } : {}),
-    steps,
-    ...(vars ? { vars } : {}),
-    ...(opts.extends ? { extends: opts.extends } : {}),
+    steps: recipe ? [] : steps,
+    ...(kept ? { vars: kept } : {}),
+    ...(recipe ? { parts: recipe } : {}),
     searchText,
     ...(embedding ? { embedding } : {}),
     ...(opts.unproven ? { proven: false, unprovenBecause: opts.unproven } : {}),
@@ -156,8 +176,8 @@ export async function saveFlow(recording: RawRecording, result: ReplayResult, op
   if (!opts.unproven) { unset.proven = ''; unset.unprovenBecause = ''; }
   if (upTo === undefined || opts.unproven) unset.provenUpTo = '';
   if (upTo !== undefined) unset.endState = '';
-  if (!vars) unset.vars = '';
-  if (!opts.extends) unset.extends = '';
+  if (!kept) unset.vars = '';
+  if (!recipe) unset.parts = '';
   await flows.updateOne(
     key,
     { $set: flow, $setOnInsert: { createdAt: now }, ...(Object.keys(unset).length ? { $unset: unset } : {}) },
@@ -171,13 +191,13 @@ export async function saveFlow(recording: RawRecording, result: ReplayResult, op
     { upsert: true },
   );
 
-  // Flows that extend this one follow it — when what it does changed.
-  const changed = previous && (
-    previous.steps.length !== steps.length || previous.steps.some((p, i) => stepKey(p) !== stepKey(steps[i]!))
-    || JSON.stringify(previous.vars ?? {}) !== JSON.stringify(vars ?? {}));
-  if (changed) await refreshExtenders(app, slug);
+  // Flows built from this one run whatever it does now: when that changed, they must be proven again.
+  const before = previous?.parts ? JSON.stringify(previous.parts.map((p) => ('flow' in p ? p.flow : p.steps.map(stepKey)))) : undefined;
+  const after = recipe ? JSON.stringify(recipe.map((p) => ('flow' in p ? p.flow : p.steps.map(stepKey)))) : undefined;
+  const changed = previous && (before !== after || (!recipe && !sameSteps(previous.steps, steps)) || JSON.stringify(previous.vars ?? {}) !== JSON.stringify(kept ?? {}));
+  if (changed) await markUsersUnproven(app, slug);
 
-  return (await flows.findOne(key))!;
+  return assemble((await flows.findOne(key))!, variant);
 }
 
 /**
@@ -229,7 +249,7 @@ export async function proveAndSave(recording: RawRecording, opts: ProveAndSave):
     // the user said it is (ticked "I'm signed in here"), don't keep it.
     let rec = recording;
     if (rec.entry?.session && !rec.entry.requiresSession) {
-      await forgetSessionById(rec.appSlug, rec.entry.session);
+      await forgetSession(rec.appSlug, rec.entry.session);
       const { session: _gone, ...rest } = rec.entry;
       rec = { ...rec };
       if (Object.keys(rest).length) rec.entry = rest;
@@ -264,7 +284,7 @@ export async function proveAndSave(recording: RawRecording, opts: ProveAndSave):
 async function withPlaceholders(flow: Flow): Promise<{ flow: Flow; placeholders: Applied }> {
   const placeholders = await applyPlaceholders(flow.app, undefined, flow.slug);
   if (!placeholders.converted.length) return { flow, placeholders };
-  return { flow: (await (await collections()).flows.findOne({ _id: flow._id! }))!, placeholders };
+  return { flow: await assemble((await (await collections()).flows.findOne({ _id: flow._id! }))!, flow.variant), placeholders };
 }
 
 /**
@@ -296,9 +316,8 @@ export async function proveByRun(app: string, slug: string, result: ReplayResult
   // The flow the run used: the variant's copy if it has one, else the main flow.
   const ran = await resolveFlow(app, slug, variant);
   if (!ran || (ran.proven !== false && ran.provenUpTo === undefined)) return false;
-  // Its own steps lost their place in the flow it extends: passing doesn't fix that.
-  if (ran.extends?.lost?.length) return false;
-  const flow = ran;
+  // Built from parts: the pages its own steps landed on go in its recipe; its parts keep theirs.
+  const flow = await assemble(ran, variant);
 
   const stopped = result.stoppedBefore === undefined ? undefined : result.stoppedBefore - offset;
   // Stopped before this flow began: none of it ran.
@@ -317,7 +336,8 @@ export async function proveByRun(app: string, slug: string, result: ReplayResult
   const last = partial ? undefined : outcomes.get(flow.steps.length - 1)?.sig;
   await flows.updateOne({ _id: flow._id! }, {
     $set: {
-      steps, ...(first && !flow.startState ? { startState: first } : {}), ...(last ? { endState: last } : {}),
+      ...(ran.parts ? { parts: recipeFrom(steps, partNames(ran.parts)) } : { steps }),
+      ...(first && !flow.startState ? { startState: first } : {}), ...(last ? { endState: last } : {}),
       ...(partial ? { provenUpTo: stopped } : {}), updatedAt: new Date(),
     },
     $unset: { proven: '', unprovenBecause: '', ...(partial ? {} : { provenUpTo: '' }) },
@@ -327,11 +347,58 @@ export async function proveByRun(app: string, slug: string, result: ReplayResult
 
 export interface ProvedFlow extends Executed {
   flow: Flow;
-  /** The commit step it stopped before, when the flow has one. */
+  /** The step it stopped before, when it stopped before one. */
   commit?: CommitStep;
   run: RecordedRun;
   /** True when this run changed what the flow is proven to do. */
   newlyProven: boolean;
+}
+
+export interface RunFlowOptions extends Pick<ExecuteOptions, 'values' | 'headed' | 'onHuman' | 'onStuck'> {
+  /**
+   * 'first stop': prove it — up to its first commit or person's step, found
+   * ready and never done. 'commit': run up to its first commit. Neither: run
+   * it all, which a flow that commits something real refuses unless
+   * `allowPurchases`.
+   */
+  stop?: 'first stop' | 'commit';
+  allowPurchases?: boolean;
+  /** Run it against the app at this address (a branch's preview deploy). */
+  baseUrl?: string;
+  /** The variant the run is made with: its history is that variant's. Default: the flow's. */
+  variant?: string;
+}
+
+/**
+ * Run one saved flow and record the run: the safety gate, the replay with
+ * lessons, drift and findings, and proving it when it passes.
+ */
+export async function runFlow(stored: Flow, opts: RunFlowOptions = {}): Promise<ProvedFlow> {
+  const flow = await assemble(stored, opts.variant ?? stored.variant);
+  const { app, slug } = flow;
+  const steps = withDefaults(flow.steps, { ...flow.vars, ...opts.values });
+  const commit = opts.stop === 'first stop' ? await firstStop(app, steps)
+    : opts.stop === 'commit' && !opts.allowPurchases ? commitSteps(steps, await destructiveControls(app))[0]
+      : undefined;
+  if (!opts.stop && !opts.allowPurchases) {
+    // A destructive flow does something real every time it runs.
+    const [hit] = flow.destructive ? [{ reason: flow.destructiveBecause }] : commitSteps(steps, await destructiveControls(app));
+    if (hit) throw new Error(`'${slug}' commits something real (${hit.reason}) — run it up to that step, or allow purchases if running it is genuinely fine`);
+  }
+  checkBaseUrl(opts.baseUrl);
+  const recording = opts.baseUrl ? rebase(recordingFrom(flow), opts.baseUrl) : recordingFrom(flow);
+  const executed = await execute(recording, defined({
+    values: opts.values, headed: opts.headed, onHuman: opts.onHuman, onStuck: opts.onStuck,
+    useLessons: true, stopBefore: commit && recording.events[commit.index]!.seq,
+  }));
+  const variant = opts.variant ?? flow.variant;
+  const run = await recordRun(defined({
+    app, flow: slug, result: executed.result, steps: flow.steps, mode: 'replay',
+    variant, unproven: flow.proven === false || undefined, vars: executed.vars,
+  }));
+  const newlyProven = await proveByRun(app, slug, executed.result, 0, variant, executed.vars);
+  const { flows } = await collections();
+  return { ...executed, flow: (await flows.findOne({ _id: flow._id! }))!, ...(commit ? { commit } : {}), run, newlyProven };
 }
 
 /**
@@ -342,22 +409,9 @@ export interface ProvedFlow extends Executed {
  */
 export async function proveFlow(app: string, slug: string, opts: { values?: Record<string, string>; headed?: boolean; variant?: string } = {}): Promise<ProvedFlow> {
   const { flows } = await collections();
-  const { variant, ...run } = opts;
-  const flow = await flows.findOne(flowKey(app, slug, checkVariant(variant)));
-  if (!flow) throw new Error(`no flow '${slug}'${variant ? ` (variant "${variant}")` : ''} for app '${app}'`);
-  const commit = await firstStop(app, withDefaults(flow.steps, flow.vars));
-  const recording = recordingFrom(flow);
-  const executed = await execute(recording, {
-    ...run, useLessons: true,
-    ...(commit ? { stopBefore: recording.events[commit.index]!.seq } : {}),
-  });
-  const recorded = await recordRun({
-    app, flow: slug, result: executed.result, steps: flow.steps, mode: 'replay',
-    ...(flow.variant ? { variant: flow.variant } : {}), ...(flow.proven === false ? { unproven: true } : {}),
-    ...(executed.vars ? { vars: executed.vars } : {}),
-  });
-  const newlyProven = await proveByRun(app, slug, executed.result, 0, flow.variant, executed.vars);
-  return { ...executed, flow: (await flows.findOne({ _id: flow._id! }))!, ...(commit ? { commit } : {}), run: recorded, newlyProven };
+  const flow = await flows.findOne(flowKey(app, slug, checkVariant(opts.variant)));
+  if (!flow) throw new Error(`no flow '${slug}'${opts.variant ? ` (variant "${opts.variant}")` : ''} for app '${app}'`);
+  return runFlow(flow, defined({ values: opts.values, headed: opts.headed, stop: 'first stop' as const }));
 }
 
 /**
@@ -366,6 +420,12 @@ export async function proveFlow(app: string, slug: string, opts: { values?: Reco
  * person's step. Anything that clicks is recorded, never typed in.
  */
 const ADDABLE: Record<string, readonly string[]> = {
+  // A click on a control, by role + name (a link or button on the page), or
+  // going to an address: what joins two parts of a flow, or a step it lacks.
+  click: ['nth', 'timeoutMs'],
+  goto: [],
+  // Playwright code, run with page, context and request: a mock, an API call, a dialog to accept.
+  code: [],
   human: ['untilText', 'untilUrl', 'untilResponse'],
   // A check of what the page shows — how a flow should end. Addressed by
   // role + name, which is a look, not a click.
@@ -385,49 +445,68 @@ export interface StepToAdd {
   step: Record<string, unknown>;
 }
 
+/**
+ * One step written by hand — a wait, a check, a person's step, a click or a
+ * goto — as stored, or every problem with it. `url` is the page it is on.
+ */
+export function checkStep(raw: Record<string, unknown>, at: string, url: string): { step?: Step; problems: string[] } {
+  const problems: string[] = [];
+  const { action, value, hints, role, name } = (raw ?? {}) as { action?: unknown; value?: unknown; hints?: unknown; role?: unknown; name?: unknown };
+  const allowed = typeof action === 'string' ? ADDABLE[action] : undefined;
+  if (!allowed) return { problems: [`${at}.action must be one of ${Object.keys(ADDABLE).join(', ')}`] };
+  const kind = (hints as { assert?: unknown } | undefined)?.assert;
+  const isAssert = action === 'assert';
+  const addressed = isAssert || action === 'click';
+  if (addressed && (typeof role !== 'string' || !role.trim() || typeof name !== 'string' || !name.trim())) {
+    problems.push(`${at}: ${isAssert ? 'an assert' : 'a click'} needs role and name, e.g. {"role":"${isAssert ? 'heading' : 'link'}","name":"${isAssert ? 'Visit booked' : 'Cart'}"}`);
+  }
+  if (isAssert && !ADDABLE_CHECKS.includes(String(kind))) problems.push(`${at}.hints.assert must be one of ${ADDABLE_CHECKS.join(', ')}`);
+  const ms = (hints as { timeoutMs?: unknown } | undefined)?.timeoutMs;
+  const { min, max } = TIMEOUT_LIMITS;
+  if (ms !== undefined && (!Number.isInteger(ms) || (ms as number) < min || (ms as number) > max)) {
+    problems.push(`${at}.hints.timeoutMs must be a whole number of ms from ${min} to ${max}`);
+  }
+  problems.push(...nthProblem((hints as { nth?: unknown } | undefined)?.nth, `${at}.hints.nth`));
+  const needsValue = action !== 'click' && (!isAssert || kind === 'text' || kind === 'contains');
+  if (needsValue && (typeof value !== 'string' || !value.trim())) {
+    problems.push(`${at}.value is required: ${action === 'human' ? 'what the person does' : action === 'wait_response' ? 'the address' : action === 'goto' ? 'the address to go to' : action === 'code' ? 'the code' : isAssert ? 'the text to expect' : 'what to wait for'}`);
+  }
+  if (action === 'goto' && typeof value === 'string' && !/^https?:\/\/[^/]/.test(value.trim())) problems.push(`${at}.value must be an http(s) address`);
+  if (hints !== undefined && (typeof hints !== 'object' || hints === null || Array.isArray(hints))) problems.push(`${at}.hints must be an object`);
+  const extra = Object.keys((hints as object | undefined) ?? {}).filter((k) => !allowed.includes(k));
+  if (extra.length) problems.push(`${at}.hints can't have ${extra.join(', ')}${allowed.length ? ` (it can have ${allowed.join(', ')})` : ''}`);
+  if (problems.length) return { problems };
+  if (action === 'code' && typeof value === 'string') {
+    const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor as new (...a: string[]) => unknown;
+    try { new AsyncFunction('page', 'context', 'request', 'expect', value); } catch (e) { problems.push(`${at}.value doesn't parse as code: ${(e as Error).message}`); }
+    if (problems.length) return { problems };
+  }
+  const trimmed = typeof value === 'string' && value.trim() ? value.trim() : undefined;
+  return {
+    problems,
+    step: {
+      action: action as Step['action'],
+      ...(trimmed ? { value: trimmed } : {}),
+      ...(addressed ? { role: (role as string).trim(), name: (name as string).trim() } : {}),
+      url: action === 'goto' ? trimmed! : url, resolution: 'synthesized',
+      ...(hints && Object.keys(hints).length ? { hints: hints as Record<string, unknown> } : {}),
+    },
+  };
+}
+
 /** Every problem with these additions at once, or the steps to insert. */
 export function checkAdditions(flow: Pick<Flow, 'steps' | 'startUrl'>, adds: StepToAdd[]): { steps: { before: number; step: Step }[]; problems: string[] } {
   const problems: string[] = [];
   const steps: { before: number; step: Step }[] = [];
   adds.forEach((a, i) => {
     const at = `add[${i}]`;
-    const { action, value, hints } = (a.step ?? {}) as { action?: unknown; value?: unknown; hints?: unknown };
     if (!Number.isInteger(a.before) || a.before < 0 || a.before > flow.steps.length) {
       problems.push(`${at}.before must be a step index from 0 to ${flow.steps.length}`);
     }
-    const allowed = typeof action === 'string' ? ADDABLE[action] : undefined;
-    if (!allowed) return problems.push(`${at}.step.action must be one of ${Object.keys(ADDABLE).join(', ')}`);
-    const { role, name } = (a.step ?? {}) as { role?: unknown; name?: unknown };
-    const kind = (hints as { assert?: unknown } | undefined)?.assert;
-    const isAssert = action === 'assert';
-    if (isAssert) {
-      if (typeof role !== 'string' || typeof name !== 'string' || !name.trim()) problems.push(`${at}.step: an assert needs role and name, e.g. {"role":"heading","name":"Visit booked"}`);
-      if (!ADDABLE_CHECKS.includes(String(kind))) problems.push(`${at}.step.hints.assert must be one of ${ADDABLE_CHECKS.join(', ')}`);
-    }
-    const ms = (hints as { timeoutMs?: unknown } | undefined)?.timeoutMs;
-    if (ms !== undefined && (!Number.isInteger(ms) || (ms as number) < 1000 || (ms as number) > 600_000)) {
-      problems.push(`${at}.step.hints.timeoutMs must be a whole number of ms from 1000 to 600000`);
-    }
-    const nth = (hints as { nth?: unknown } | undefined)?.nth;
-    if (nth !== undefined && !(Number.isInteger(nth) && (nth as number) >= -1)) problems.push(`${at}.step.hints.nth must be a whole number: 0 is the first match, -1 the last`);
-    const needsValue = !isAssert || kind === 'text' || kind === 'contains';
-    if (needsValue && (typeof value !== 'string' || !value.trim())) {
-      problems.push(`${at}.step.value is required: ${action === 'human' ? 'what the person does' : action === 'wait_response' ? 'the address' : isAssert ? 'the text to expect' : 'what to wait for'}`);
-    }
-    if (hints !== undefined && (typeof hints !== 'object' || hints === null || Array.isArray(hints))) problems.push(`${at}.step.hints must be an object`);
-    const extra = Object.keys((hints as object | undefined) ?? {}).filter((k) => !allowed.includes(k));
-    if (extra.length) problems.push(`${at}.step.hints can't have ${extra.join(', ')}${allowed.length ? ` (it can have ${allowed.join(', ')})` : ''}`);
     const prev = flow.steps[Math.min(a.before, flow.steps.length) - 1];
-    steps.push({
-      before: a.before,
-      step: {
-        action: action as Step['action'],
-        ...(typeof value === 'string' && value.trim() ? { value: value.trim() } : {}),
-        ...(isAssert && typeof role === 'string' ? { role } : {}), ...(isAssert && typeof name === 'string' ? { name } : {}),
-        url: prev?.url ?? flow.startUrl, resolution: 'synthesized',
-        ...(hints && Object.keys(hints).length ? { hints: hints as Record<string, unknown> } : {}),
-      },
-    });
+    const checked = checkStep(a.step, `${at}.step`, prev?.url ?? flow.startUrl);
+    problems.push(...checked.problems);
+    if (checked.step) steps.push({ before: a.before, step: checked.step });
   });
   return { steps, problems };
 }
@@ -449,8 +528,8 @@ export interface FlowChange {
  * again (`understudy_save { flow, edit }` replays it at once) — and segments
  * cut from it keep pointing at the same steps.
  *
- * A flow that extends another may change only its own steps; one others
- * extend changes them too (flows/extend.ts).
+ * A flow built on others may change only its own steps; a change to one
+ * that others are built on changes them too (flows/parts.ts).
  */
 export async function editFlow(app: string, slug: string, change: FlowChange | StepToAdd[], variant?: string): Promise<Flow> {
   await ensureSchema();
@@ -458,48 +537,48 @@ export async function editFlow(app: string, slug: string, change: FlowChange | S
   const { add = [], edit = [], vars: setVars } = Array.isArray(change) ? { add: change } : change;
   const flow = await flows.findOne(flowKey(app, slug, checkVariant(variant)));
   if (!flow) throw new Error(`no flow '${slug}'${variant ? ` (variant "${variant}")` : ''} for app '${app}'`);
-  if (flow.kind !== 'recording') throw new Error(`'${slug}' is a segment — change the flow it was cut from (${flow.from?.flow})`);
   if (!add.length && !edit.length && !setVars) throw new Error('nothing to change — pass add, edit or vars');
-  const { steps: inserts, problems } = checkAdditions(flow, add);
-  const current = withIds(flow.steps);
+  // Built from parts: edited as the list it runs as; only its own steps may change.
+  const names = flow.parts ? partNames(flow.parts) : [];
+  const whole = await assemble(flow, flow.variant);
+  const { steps: inserts, problems } = checkAdditions(whole, add);
+  const current = withIds(whole.steps);
   const applied = applyEdits(current, edit, inserts);
   problems.push(...applied.problems);
   const steps = applied.steps;
-  if (flow.extends) problems.push(...inheritedProblems(current, steps, flow.extends));
+  if (flow.parts) problems.push(...copyProblems(current, steps, names));
 
-  // Defaults: a flow that extends another keeps its own beside that flow's.
-  const base = flow.extends ? await resolveFlow(app, flow.extends.flow, flow.variant) : null;
-  const own: Record<string, string> = { ...(flow.extends ? flow.extends.vars : flow.vars) };
+  // Defaults: a flow built from others keeps its own beside theirs.
+  const parts = await Promise.all(names.map(async (p) => { const f = await resolveFlow(app, p, flow.variant); return f ? assemble(f, flow.variant) : null; }));
+  const own: Record<string, string> = { ...flow.vars };
   for (const [k, v] of Object.entries(setVars ?? {})) {
     if (!VAR_NAME.test(k)) problems.push(`vars.${k}: a name is a letter, then letters, digits or _`);
     else if (v === null) delete own[k];
     else if (typeof v !== 'string') problems.push(`vars.${k} must be a string (or null to drop it)`);
     else own[k] = v;
   }
-  const all = { ...base?.vars, ...own };
+  const all = { ...Object.assign({}, ...[...parts].reverse().map((p) => p?.vars ?? {})), ...own } as Record<string, string>;
   const used = varsOf(steps);
   for (const k of Object.keys(setVars ?? {})) if (setVars![k] !== null && !used.includes(k)) problems.push(`vars.${k}: no step uses {{${k}}} — set a step's name or value to include it`);
   for (const k of used) if (all[k] === undefined) problems.push(`{{${k}}} has no default: pass vars {"${k}": "<the value it was recorded with>"}`);
   if (problems.length) throw new Error(`nothing changed — fix these and send it again:\n- ${problems.join('\n- ')}`);
 
-  const vars = used.length ? Object.fromEntries(used.map((k) => [k, all[k]!])) : undefined;
-  const ownVars = Object.fromEntries(Object.entries(own).filter(([k]) => used.includes(k)));
+  const allVars = used.length ? Object.fromEntries(used.map((k) => [k, all[k]!])) : undefined;
+  const vars = flow.parts ? ownVars(allVars, parts.filter((f): f is Flow => Boolean(f)), steps) : allVars;
   const what = [add.length && `${add.length} step(s) added`, edit.length && `${edit.length} step(s) changed`, setVars && 'defaults set'].filter(Boolean).join(', ');
-  const why = flowDestructiveReason(withDefaults(steps, vars));
+  const why = flowDestructiveReason(withDefaults(steps, allVars));
   const now = new Date();
   await flows.updateOne({ _id: flow._id! }, {
     $set: {
-      steps, proven: false, unprovenBecause: `edited: ${what} — the next passing run proves it`,
-      ...(vars ? { vars } : {}), ...(flow.extends && Object.keys(ownVars).length ? { 'extends.vars': ownVars } : {}),
-      destructive: Boolean(why), ...(why ? { destructiveBecause: why } : {}), updatedAt: now,
+      ...(flow.parts ? { parts: recipeFrom(steps, names) } : { steps }),
+      proven: false, unprovenBecause: `edited: ${what} — the next passing run proves it`,
+      ...(vars ? { vars } : {}), destructive: Boolean(why), ...(why ? { destructiveBecause: why } : {}), updatedAt: now,
     },
-    $unset: {
-      provenUpTo: '', ...(why ? {} : { destructiveBecause: '' }), ...(vars ? {} : { vars: '' }),
-      ...(flow.extends && !Object.keys(ownVars).length ? { 'extends.vars': '' } : {}),
-    },
+    $unset: { provenUpTo: '', ...(why ? {} : { destructiveBecause: '' }), ...(vars ? {} : { vars: '' }) },
   });
 
-  await moveSegments(flow, steps, applied.origin, `its flow '${slug}' was edited — the next passing run proves it`);
-  await refreshExtenders(app, slug);
-  return (await flows.findOne({ _id: flow._id! }))!;
+  // Flows built from it (a segment, or any flow) run it as it is now. Flows built
+  // from a copy name the flow it copies, and pick the copy up through their variant.
+  await markUsersUnproven(app, flow.variantOf ?? flow.slug);
+  return assemble((await flows.findOne({ _id: flow._id! }))!, flow.variant);
 }

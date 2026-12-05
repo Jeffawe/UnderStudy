@@ -4,15 +4,14 @@
  *   remember()     one validated batch of facts, lessons, findings, and goals
  *                  reached by other means. Every problem is reported at once,
  *                  and nothing is written unless the whole batch is clean.
- *   lessonsFor()   the lessons whose trigger matches a step — replay asks
- *                  before every step.
+ *   lessonMatcher() the app's lessons, matched against each step as replay
+ *                  runs it.
  *   foldLessons()  after a run, count which lessons fired and whether they
  *                  helped.
  *
  * A FACT changes what you plan ("order history is at /past-invoices").
  * A LESSON changes one step ("when filling Card number, dismiss Stripe Link first").
  * A FINDING says the app is broken and someone should fix it.
- * Ported from the old remember.ts and lessons.ts.
  */
 
 import { ObjectId } from 'bson';
@@ -21,6 +20,7 @@ import { embed, embedderConfig } from '../store/embed.js';
 import { triggerProblems } from '../core/trigger.js';
 import { stepFingerprint } from '../core/fingerprint.js';
 import type { RawEvent } from '../core/recording.js';
+import type { LessonContext } from '../core/replay.js';
 import type { Note, Trigger } from '../store/types.js';
 import { saveFindings } from '../flows/findings.js';
 
@@ -127,21 +127,17 @@ export async function remember(app: string, input: RememberInput): Promise<Remem
   return out;
 }
 
-/** What replay hands over before each step. */
-export type StepContext = Trigger;
-
 /**
- * Lessons whose trigger matches this step: every field the trigger names must
- * equal the step's; fields it leaves out match anything.
+ * The app's lessons, read once, as a matcher replay asks before each step: a
+ * lesson applies when every field its trigger names equals the step's (fields
+ * it leaves out match anything).
  */
-export async function lessonsFor(app: string, ctx: StepContext) {
+export async function lessonMatcher(app: string): Promise<(ctx: LessonContext) => Promise<Array<{ lessonId: string; kind: string; title: string; body: string }>>> {
   const { notes } = await collections();
-  // Each trigger field must either be absent or equal the step's value.
-  const match = (k: keyof Trigger) => ({ $or: [{ [`trigger.${k}`]: { $exists: false } }, { [`trigger.${k}`]: ctx[k] ?? null }] });
-  const rows = await notes
-    .find({ app, kind: 'lesson', $and: [match('url_pattern'), match('action'), match('role'), match('name')] })
-    .toArray();
-  return rows.map((n) => ({ lessonId: String(n._id), kind: n.lessonKind ?? 'other', title: n.title ?? '', body: n.text }));
+  const lessons = await notes.find({ app, kind: 'lesson' }, { projection: { trigger: 1, lessonKind: 1, title: 1, text: 1 } }).toArray();
+  return async (ctx) => lessons
+    .filter((n) => Object.entries(n.trigger ?? {}).every(([k, v]) => ctx[k as keyof LessonContext] === v))
+    .map((n) => ({ lessonId: String(n._id), kind: n.lessonKind ?? 'other', title: n.title ?? '', body: n.text }));
 }
 
 /**

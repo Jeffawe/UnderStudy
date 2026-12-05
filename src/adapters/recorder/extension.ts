@@ -28,7 +28,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { randomBytes } from 'node:crypto';
 import type { AddressInfo } from 'node:net';
 import { fileURLToPath } from 'node:url';
-import { saveSessionById, type StorageState } from '../../core/auth-cache.js';
+import { saveSession, type StorageState } from '../../core/auth-cache.js';
 import { buildRecording, type RawEvent, type RawRecording, type RecordingEntry } from '../../core/recording.js';
 import { toRawEvent, type WireEvent } from './wire.js';
 
@@ -116,7 +116,7 @@ export async function startExtensionRecorder(opts: {
         started = true;
         if (b.storageState) {
           const id = `ext-${randomBytes(6).toString('hex')}`;
-          sessionPath = await saveSessionById(opts.appSlug, id, b.storageState as StorageState);
+          sessionPath = await saveSession(opts.appSlug, id, b.storageState as StorageState);
           // Ticked: required. Unticked: available — proving decides.
           entry = b.signedIn === true ? { requiresSession: true, session: id } : { session: id };
         }

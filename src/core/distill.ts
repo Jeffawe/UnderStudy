@@ -16,14 +16,13 @@
  */
 
 import { triggerProblems } from './trigger.js';
-import type { RawRecording } from './recording.js';
-import type { ReplayResult } from './replay.js';
+import type { Flow } from '../store/types.js';
 /**
  * What the app already knows, handed to the distiller so it reuses existing
  * segment slugs instead of inventing synonyms. Built from the database.
  */
 export interface Vocabulary {
-  /** Reusable segments — the primary vocabulary, what a sub-goal binds to. */
+  /** Reusable segments — the pieces new flows are built from. */
   segments: Array<{
     slug: string;
     title: string;
@@ -64,8 +63,7 @@ export interface DistillRequest {
    * What this app already calls things.
    *
    * Without it, a second recording of the same login block gets a synonym
-   * instead of the existing name, and the two compete for the same bind slot
-   * forever after. The distiller is told to REUSE these words where the same
+   * instead of the existing name, and a plan can't tell the two apart. The distiller is told to REUSE these words where the same
    * thing recurs.
    */
   vocabulary: Vocabulary;
@@ -143,36 +141,28 @@ const INSTRUCTIONS = `Name this recording and cut it into reusable segments. Eve
 - candidateLessons, corrections: only if the recording shows one. Empty beats invented.`;
 
 /**
- * Build the payload handed to whoever is distilling.
- *
- * Only steps that REPLAYED are included — an unverified step must never reach
- * the model, or it can end up named, segmented, and bound like a real one.
+ * Build the payload handed to whoever is distilling: a proven flow's steps,
+ * each with the page it reached when it was proven.
  */
 export function buildDistillRequest(
-  recording: RawRecording,
-  replayResult: ReplayResult,
+  flow: Pick<Flow, 'recording' | 'app' | 'startUrl' | 'steps'>,
   vocabulary: Vocabulary = { segments: [], flows: [], facts: [] },
 ): DistillRequest {
-  const okSeqs = new Set(replayResult.steps.filter((s) => s.ok).map((s) => s.seq));
-  const sigBySeq = new Map(replayResult.steps.map((s) => [s.seq, s.sig]));
-
-  const steps: DistillStep[] = recording.events
-    .filter((e) => okSeqs.has(e.seq))
-    .map((e, index) => ({
-      index,
-      action: e.action,
-      ...(e.role ? { role: e.role } : {}),
-      ...(e.name ? { name: e.name } : {}),
-      ...(e.value !== undefined ? { value: e.value } : {}),
-      ...(e.valueRef ? { valueRef: e.valueRef } : {}),
-      ...(sigBySeq.get(e.seq) ? { sigAfter: sigBySeq.get(e.seq)! } : {}),
-      url: e.url,
-    }));
+  const steps: DistillStep[] = flow.steps.map((e, index) => ({
+    index,
+    action: e.action,
+    ...(e.role ? { role: e.role } : {}),
+    ...(e.name ? { name: e.name } : {}),
+    ...(e.value !== undefined ? { value: e.value } : {}),
+    ...(e.valueRef ? { valueRef: e.valueRef } : {}),
+    ...(e.expectedSig ? { sigAfter: e.expectedSig } : {}),
+    url: e.url,
+  }));
 
   return {
-    recordingHash: recording.hash,
-    appSlug: recording.appSlug,
-    startUrl: recording.startUrl,
+    recordingHash: flow.recording,
+    appSlug: flow.app,
+    startUrl: flow.startUrl,
     steps,
     vocabulary,
     instructions: INSTRUCTIONS,
@@ -192,8 +182,8 @@ export interface ValidationResult {
 /**
  * Validate a distillation before ANY of it is written.
  *
- * The server validates, not the agent — PLAN.md is explicit that a mismatch
- * returns errors and the agent retries. This is the only thing standing between
+ * The server validates, not the agent: a mismatch returns every error and the
+ * agent sends it again. This is the only thing standing between
  * a malformed or hallucinated distillation and the corpus, so it checks
  * structure AND the index arithmetic that keeps segments honest.
  */
@@ -260,6 +250,15 @@ export function validateDistilled(input: unknown, stepCount: number): Validation
     if (start < 0 || end > stepCount) push(`${at}.stepRange [${start},${end}) is outside 0..${stepCount}`);
     if (start >= end) push(`${at}.stepRange [${start},${end}) is empty or inverted`);
   });
+
+  // The flow becomes its segments, in order: a step can be in one of them only.
+  const ranges = (d.segments as { slug?: unknown; stepRange?: unknown }[] | undefined ?? [])
+    .flatMap((s) => (Array.isArray(s?.stepRange) && s.stepRange.length === 2 ? [{ slug: String(s.slug), from: Number(s.stepRange[0]), to: Number(s.stepRange[1]) }] : []))
+    .sort((a, b) => a.from - b.from);
+  for (let i = 1; i < ranges.length; i++) {
+    const [a, b] = [ranges[i - 1]!, ranges[i]!];
+    if (b.from < a.to) push(`segments "${a.slug}" [${a.from},${a.to}) and "${b.slug}" [${b.from},${b.to}) overlap — a step can be in one segment only: the flow is made of its segments, in order`);
+  }
 
   // Ingest writes these straight into `lessons`, so a bad trigger here is a
   // lesson that fires everywhere or nowhere. Validated like every other writer.

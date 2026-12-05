@@ -17,6 +17,10 @@ export const SESSION_ACTIONS = new Set<RecordedAction>([
   'goto', 'click', 'fill', 'press', 'select', 'check', 'uncheck', 'scroll_container',
   'wait_url', 'wait_text', 'wait_response', 'assert',
 ]);
+/** Every problem with a step's `nth`, as `at` names it: [] when it is fine or absent. */
+export const nthProblem = (nth: unknown, at: string): string[] =>
+  nth === undefined || (Number.isInteger(nth) && (nth as number) >= -1) ? [] : [`${at} must be a whole number: 0 is the first match, -1 the last`];
+
 /** Step fields an agent may set — the stored step shape, minus what Understudy fills in. */
 const STEP_FIELDS = new Set(['action', 'role', 'name', 'exact', 'value', 'valueRef', 'css', 'testId', 'testIdAttr', 'frameHint', 'nth', 'hints']);
 /**
@@ -43,7 +47,7 @@ export function readStep(raw: Record<string, unknown>): { step?: Omit<Step, 'url
   const { n: _number, id: _id, from: _from, placeholder, nth: beside, ...rest } = raw;
   const inHints = (raw.hints as Record<string, unknown> | null | undefined)?.nth;
   const nth = beside ?? inHints;
-  if (nth !== undefined && !(Number.isInteger(nth) && (nth as number) >= -1)) problems.push('nth must be a whole number: 0 is the first match, -1 the last');
+  problems.push(...nthProblem(nth, 'nth'));
   if (beside !== undefined && inHints !== undefined && beside !== inHints) problems.push('nth and hints.nth differ — send one');
   if (problems.length) return { problems };
   const read = {
@@ -79,13 +83,12 @@ const LOCATING = new Set(['action', 'role', 'name', 'exact', 'css', 'testId', 't
 /**
  * Pure: a flow's steps after these edits and additions, all addressed by where
  * steps are NOW — so one call can change step 3, remove step 5 and add before
- * step 6 without counting what the others did. `origin[j]` is the index the
- * j-th new step had before (undefined: added). Every problem at once; when
+ * step 6 without counting what the others did. Every problem at once; when
  * there are any, `steps` is the flow unchanged.
  */
 export function applyEdits(
   steps: Step[], edits: StepEdit[], inserts: { before: number; step: Step }[] = [],
-): { steps: Step[]; origin: (number | undefined)[]; problems: string[] } {
+): { steps: Step[]; problems: string[] } {
   const problems: string[] = [];
   const changed = new Map<number, Step | null>();
   edits.forEach((e, k) => {
@@ -123,8 +126,7 @@ export function applyEdits(
     }
     if (set.action !== undefined && !SESSION_ACTIONS.has(step.action)) problems.push(`${at}.set.action must be one of ${[...SESSION_ACTIONS].join(', ')}`);
     if (step.value !== undefined && step.valueRef !== undefined) problems.push(`${at}: step ${i} would have both value and valueRef — set the other to null`);
-    const nth = step.hints?.nth;
-    if (nth !== undefined && !(Number.isInteger(nth) && (nth as number) >= -1)) problems.push(`${at}.set.hints.nth must be a whole number: 0 is the first match, -1 the last`);
+    problems.push(...nthProblem(step.hints?.nth, `${at}.set.hints.nth`));
     const secret = passwordField(step);
     if (secret) problems.push(`${at}: "${step.name ?? step.testId ?? step.css}" looks like a password field — set valueRef "${secret}" (and value null), never the value`);
     if (Object.keys(set).some((f) => LOCATING.has(f))) {
@@ -136,21 +138,19 @@ export function applyEdits(
   for (const a of inserts) {
     if (!Number.isInteger(a.before) || a.before < 0 || a.before > steps.length) problems.push(`add: before must be a step index from 0 to ${steps.length}`);
   }
-  if (problems.length) return { steps, origin: steps.map((_, i) => i), problems };
+  if (problems.length) return { steps, problems };
 
   const out: Step[] = [];
-  const origin: (number | undefined)[] = [];
   const addAt = (i: number) => {
-    for (const a of inserts.filter((x) => x.before === i)) { out.push(a.step); origin.push(undefined); }
+    for (const a of inserts.filter((x) => x.before === i)) out.push(a.step);
   };
   steps.forEach((s, i) => {
     addAt(i);
     const c = changed.get(i);
     if (c === null) return;
     out.push(c ?? s);
-    origin.push(i);
   });
   addAt(steps.length);
-  if (!out.length) return { steps, origin: steps.map((_, i) => i), problems: ['that would remove every step — save a new flow instead'] };
-  return { steps: withIds(out), origin, problems };
+  if (!out.length) return { steps, problems: ['that would remove every step — save a new flow instead'] };
+  return { steps: withIds(out), problems };
 }

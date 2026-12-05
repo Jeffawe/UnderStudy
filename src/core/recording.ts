@@ -16,7 +16,7 @@
 import { createHash } from 'node:crypto';
 import { urlPattern } from './sig.js';
 
-/** Actions the IR can express. Mirrors the `steps.action` CHECK constraint. */
+/** Actions a step can take. */
 export type RecordedAction =
   | 'goto'
   | 'click'
@@ -27,21 +27,14 @@ export type RecordedAction =
   | 'uncheck'
   | 'upload'
   | 'wait_url'
-  // Both were in the schema's action CHECK from the start but missing from this
-  // union, so `flow-ir.ts`'s `r.action as RawEvent['action']` was quietly
-  // asserting something false — a step read back from the database could hold an
-  // action this type said was impossible. `wait_text` is implemented;
-  // `dispatch_click` still escalates, but it now does so visibly.
   | 'wait_text'
-  | 'dispatch_click'
   // Scroll a nested scroll pane, not the window. Gating controls ("Confirm &
   // Submit" stays disabled until you have read the summary) watch a scroll
   // event on their own container, so `window.scrollTo` never satisfies them
   // and the flow simply cannot be captured past that point without this.
   | 'scroll_container'
-  // A visual checkpoint: take a picture here and compare it to the baseline.
-  // Carried by the schema's action CHECK from the start; nothing emitted it
-  // until the parser learned to read the spec's own checkpoint calls.
+  // A script's screenshot checkpoint (`toHaveScreenshot`): replay lets the
+  // page settle there. No picture is taken or compared.
   | 'snapshot'
   | 'assert'
   // A step only a person can do: approve the visit in the provider's portal,
@@ -52,7 +45,12 @@ export type RecordedAction =
   // Wait for the app's server to answer: `value` is the address (substring, or
   // a glob like wait_url), `hints` may add method, status, and one JSON field
   // to check — what a page can't show, like a commission being recorded.
-  | 'wait_response';
+  | 'wait_response'
+  // Playwright code, run as written with `page`, `context` and `request` in
+  // scope: what no other step can say — a mocked response, a call to the
+  // server that sets data up, a dialog to accept, a loop or a branch. `value`
+  // is the code. Opaque to drift and distilling: one step, whatever it does.
+  | 'code';
 
 /**
  * How we came to believe an event's role and name — the honesty field.
@@ -73,8 +71,8 @@ export type RecordedAction =
 export type Resolution =
   | 'accname'
   | 'script-literal'
-  // Not from a recording at all: a step the planner invented while splicing,
-  // such as the visual checkpoint it adds at each segment boundary.
+  // Not from a recording at all: a step Understudy made, such as a seam
+  // between two flows or the opening goto of a session.
   | 'synthesized'
   | 'unresolved';
 
@@ -86,10 +84,15 @@ export interface RawEvent {
   action: RecordedAction;
   /**
    * The step's id within its flow, e.g. `k3f9`: stays with the step when steps
-   * around it are added or removed, so an edit, or a flow that `extends` this
-   * one, can name it. Not part of the hash. See core/step-ids.ts.
+   * around it are added or removed, so an edit, or a flow built on this one,
+   * can name it. Not part of the hash. See core/step-ids.ts.
    */
   id?: string;
+  /**
+   * In an assembled flow (flows/assemble.ts): which of its `parts` this step
+   * comes from, by index. Never stored — a step of the flow's own has none.
+   */
+  part?: number;
 
   role?: string;
   name?: string;
@@ -99,7 +102,7 @@ export interface RawEvent {
   /**
    * Literal value typed or selected. NEVER a credential — see valueRef.
    * A password field emits `valueRef`, never `value`, so a recording can be
-   * committed, shared, or shipped to Cloud without leaking secrets.
+   * stored or shared without leaking secrets.
    */
   value?: string;
   valueRef?: string;
@@ -137,13 +140,8 @@ export interface RawEvent {
 }
 
 /**
- * How a recording gets to its first step — the part deliberately NOT recorded.
- *
- * A recording of "send a message" should not have to contain the login and the
- * intake that precede it. Re-recording them would mint duplicate segments
- * competing for the same bind slot, which is the exact problem slug reuse
- * exists to prevent. So the entry state is DECLARED rather than captured, and
- * replay reproduces it by other means.
+ * How a recording gets to its first step — the part deliberately NOT recorded:
+ * a signed-in browser, restored from a saved session.
  */
 export interface RecordingEntry {
   /**
@@ -164,18 +162,6 @@ export interface RecordingEntry {
    */
   requiresSession?: boolean;
   /**
-   * Flow slugs replayed, in order, in the capture context before capture armed.
-   *
-   * BY REFERENCE, NEVER INLINED STEPS. A saved session can carry a login past
-   * replay because login state lives in cookies; wizard progress does not, so
-   * the only way to start a recording past an intake is to actually walk it.
-   * Copying those steps into the recording would re-record the intake and mint
-   * a duplicate segment competing for the same bind slot — the exact problem
-   * slug reuse exists to prevent. A reference also means fixing the referenced
-   * segment once fixes every recording built on top of it.
-   */
-  prelude?: string[];
-  /**
    * The saved session to restore, by id — set when the Chrome extension
    * captured the signed-in tab it recorded from. Unlike --arm-manually
    * sessions it is tied to no typed credentials, so it is named explicitly.
@@ -192,7 +178,7 @@ export interface RawRecording {
   appSlug: string;
   startUrl: string;
   createdAt: string;
-  /** Distillation cache key. See recordingHash. */
+  /** Its id: a hash of what it does. See recordingHash. */
   hash: string;
   /** Absent for a recording that starts from a blank browser at `startUrl`. */
   entry?: RecordingEntry;
@@ -202,34 +188,14 @@ export interface RawRecording {
 }
 
 /**
- * Cache key for distillation — BUILDING.md's day-one guard, so the expensive
- * model call happens once per distinct recording and never again.
+ * A recording's id: the same steps make the same hash, so saving one twice
+ * stores it once.
  *
- * Deliberately excludes:
- *   ts    wall-clock differs on every capture of the same flow
- *   seq   derivable from position
- *   url   normalized to a route pattern, so a recording captured against
- *         localhost and the same flow captured against staging share a key
- *
- * Values ARE included: filling a different username is a different recording.
- *
- * THE ENTRY CONDITION IS PART OF THE KEY. The same tail steps captured from a
- * restored session and from a cold browser replay differently and are not the
- * same recording — without this they would collide, and `saveRecording` would
- * report `existed: true` and silently keep the first. `startState` is
- * deliberately NOT included: it is an observation that can shift with a banner,
- * and a cache key that moves on cosmetic change is not a cache key.
- *
- * The line that decides is DECLARATION vs OBSERVATION. `requiresSession` and
- * `prelude` are claims the operator made about how to reach step 0, and they
- * change how the recording must be executed. `startState` is something the
- * browser reported. The first kind belongs in the key; the second does not.
- *
- * The prelude is hashed as the ORDERED LIST OF SLUGS, never the referenced
- * flows' steps. So identical tail steps captured after `[log-in]` and after
- * `[log-in, complete-intake]` are correctly different recordings, while later
- * fixing the login segment does not move the hash and does not orphan a
- * distillation that was paid for.
+ * Leaves out what differs between captures of the same flow: `ts`, `seq`, and
+ * the origin (a URL is reduced to its route pattern, so localhost and staging
+ * share a key). Values are in: typing another username is another recording.
+ * Starting signed in is too: the same steps from a cold browser replay
+ * differently. Byte-identical to the old form for a recording that doesn't.
  */
 export function recordingHash(events: RawEvent[], entry?: RecordingEntry): string {
   const normalized = events.map((e) => [
@@ -242,21 +208,9 @@ export function recordingHash(events: RawEvent[], entry?: RecordingEntry): strin
     e.frameHint ?? '',
     urlPattern(e.url),
   ]);
-
-  // Byte-identical to the old form when there is no entry condition, so every
-  // recording captured before this existed keeps the hash it already has.
-  // ORDER OF INSERTION IS LOAD-BEARING: `requiresSession` first, `prelude` only
-  // when non-empty, so a recording that predates preludes still serializes to
-  // exactly the bytes it always did. `auth:check` gate 1 rehashes every
-  // recording on disk and is what catches a regression here.
-  const extras: Record<string, unknown> = {};
-  if (entry?.requiresSession) extras.requiresSession = true;
-  if (entry?.prelude?.length) extras.prelude = entry.prelude;
-
-  const payload = Object.keys(extras).length
-    ? JSON.stringify([normalized, extras])
+  const payload = entry?.requiresSession
+    ? JSON.stringify([normalized, { requiresSession: true }])
     : JSON.stringify(normalized);
-
   return createHash('sha256').update(payload).digest('hex').slice(0, 32);
 }
 
@@ -281,9 +235,8 @@ const SECRET_HINTS = /pass(word|wd)?|secret|token|otp|cvv|ssn|api[-_ ]?key/i;
  * Decide whether a typed value is a credential.
  *
  * Fails CLOSED: anything that looks secret is redacted to a valueRef. A false
- * positive costs one hard-coded value that the distiller turns into a
- * parameter anyway; a false negative writes a password into a corpus that gets
- * committed to git and pushed to CockroachDB Cloud.
+ * positive costs one value someone has to supply at run time; a false negative
+ * writes a password into memory.
  */
 export function redactValue(
   fieldHint: string,
@@ -303,7 +256,7 @@ export function redactValue(
  * Actions that never take a value: their first argument in Playwright is an
  * options object (`click({ force: true })`), not something typed or chosen.
  */
-const VALUELESS_ACTIONS = new Set<RecordedAction>(['click', 'dispatch_click', 'check', 'uncheck']);
+const VALUELESS_ACTIONS = new Set<RecordedAction>(['click', 'check', 'uncheck']);
 
 /**
  * The value references a recording really needs filled in — the login values
@@ -429,3 +382,16 @@ export function rebase(recording: RawRecording, baseUrl: string): RawRecording {
     })),
   };
 }
+
+/** The name-based lookups other than text, as stored in `hints.by`, and the Playwright call each is. */
+export type NameLookup = 'placeholder' | 'label' | 'title' | 'alt';
+export const LOOKUP_METHOD: Record<string, string> = {
+  placeholder: 'getByPlaceholder', label: 'getByLabel', title: 'getByTitle', alt: 'getByAltText',
+};
+
+/**
+ * A step's test id as a CSS selector. Not getByTestId: that reads only
+ * `data-testid` unless reconfigured, and apps use `data-test` and others.
+ */
+export const testIdSelector = (s: Pick<RawEvent, 'testId' | 'testIdAttr'>) =>
+  `[${s.testIdAttr ?? 'data-testid'}="${(s.testId ?? '').replace(/"/g, '\\"')}"]`;

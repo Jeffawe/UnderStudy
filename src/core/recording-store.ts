@@ -1,14 +1,8 @@
 /**
  * Where raw recordings live on disk.
  *
- * Recordings are keyed by their content hash, which makes this the
- * distillation cache BUILDING.md asks for on day one: distilling is the expensive
- * step, and re-recording the same flow produces the same hash, so the model is
- * paid for once. Two captures of genuinely different flows differ in hash and
- * are stored side by side.
- *
- * Mode A eventually mirrors these to S3; Mode B keeps them local. Nothing here
- * knows which — it is just a directory.
+ * Recordings are keyed by their content hash: recording the same flow again
+ * stores it once, and two different flows are stored side by side.
  */
 
 import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises';

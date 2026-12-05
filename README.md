@@ -6,8 +6,8 @@
 
 End-to-end tests for your own web apps, without clicking through every flow by
 hand. Record a flow once. Understudy remembers it, replays it as a test,
-notices when the app changes, and can run goals you describe in words, even
-goals that need pieces of several recordings.
+notices when the app changes, and runs goals you describe in words. New
+flows can be built from ones it already has, and follow them when they change.
 
 It works on its own from the command line, and plugs into an AI agent (Claude
 Code, Codex, Cursor) over MCP. With an agent, Understudy never calls a model

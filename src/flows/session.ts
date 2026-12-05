@@ -28,21 +28,23 @@
 
 import { randomBytes } from 'node:crypto';
 import { openLease, type BrowserLease } from '../core/browser.js';
-import { Stepper, describeLocator, type StepOutcome } from '../core/replay.js';
+import { Stepper, applyHandlers, describeLocator, type StepOutcome } from '../core/replay.js';
 import { buildRecording, rebase, valueRefsOf, type RawEvent, type RawRecording } from '../core/recording.js';
 import { passwordField, readStep } from './steps.js';
 import { varsOf } from '../core/vars.js';
-import { outlineOf, diffOutline, describeControl, type Control, type OutlineDiff } from '../core/outline.js';
-import { changesSince, pageOf, rememberOutline } from '../memory/pages.js';
+import { outlineOf, diffOutline, describeControl, OUTLINE_MAX, type Control, type OutlineDiff } from '../core/outline.js';
+import { pageOf } from '../core/sig.js';
+import { changesSince, rememberOutline } from '../memory/pages.js';
 import { ensureSchema } from '../store/db.js';
 import { valuesFromEnv, valueEnvNames, reloadEnvFiles } from '../store/settings.js';
-import { timeoutFor } from '../store/app-settings.js';
-import { lessonsFor, destructiveControls } from '../memory/notes.js';
-import { destructiveReason } from './destructive.js';
-import { recordingFrom, proveAndSave, type SaveOutcome } from './save.js';
-import { restoreSession } from './execute.js';
+import { handlersFor, timeoutFor } from '../store/app-settings.js';
+import { lessonMatcher, destructiveControls } from '../memory/notes.js';
+import { commitSteps } from './destructive.js';
+import { checkBaseUrl, recordingFrom, proveAndSave, type SaveOutcome } from './save.js';
+import { loginValues, restoreSession } from './execute.js';
 import { saveRecording } from '../core/recording-store.js';
 import { checkVariant, resolveFlow } from './variants.js';
+import { assemble } from './assemble.js';
 import type { Step } from '../store/types.js';
 
 /** A session nobody has used for this long is closed. */
@@ -120,7 +122,7 @@ async function pageNow(s: Session, within?: string): Promise<PageNow> {
     : all;
   return {
     url: page.url(), title: await page.title().catch(() => ''),
-    controls: shown.map(describeControl), ...(all.length >= 150 ? { more: true as const } : {}),
+    controls: shown.map(describeControl), ...(all.length >= OUTLINE_MAX ? { more: true as const } : {}),
   };
 }
 
@@ -157,7 +159,7 @@ export async function startSession(opts: StartOptions) {
   await ensureSchema();
   const app = opts.app;
   const variant = checkVariant(opts.variant);
-  if (opts.baseUrl !== undefined && !/^https?:\/\/[^/]/.test(opts.baseUrl)) throw new Error(`baseUrl must be an http(s) address, not "${opts.baseUrl}"`);
+  checkBaseUrl(opts.baseUrl);
 
   let fromFlow: RawEvent[] = [];
   let entry: RawRecording['entry'];
@@ -165,8 +167,9 @@ export async function startSession(opts: StartOptions) {
   const values = { ...(opts.values ?? {}) };
   let storageState;
   if (opts.flow) {
-    const flow = await resolveFlow(app, opts.flow, variant);
-    if (!flow) throw new Error(`no flow '${opts.flow}' for app '${app}'`);
+    const stored = await resolveFlow(app, opts.flow, variant);
+    if (!stored) throw new Error(`no flow '${opts.flow}' for app '${app}'`);
+    const flow = await assemble(stored, variant);
     // Its {{variables}}: the values passed, else the flow's defaults.
     for (const [k, v] of Object.entries(flow.vars ?? {})) values[k] ??= v;
     const saved = recordingFrom(flow);
@@ -176,22 +179,19 @@ export async function startSession(opts: StartOptions) {
     fromFlow = rec.events.slice(0, upTo);
     startUrl = rec.startUrl;
     if (flow.requiresSession) entry = { requiresSession: true, ...(flow.session ? { session: flow.session } : {}) };
-    const refs = valueRefsOf(fromFlow);
-    const found = valuesFor({ app, values }, refs);
-    const missing = refs.filter((r) => !(r in found));
-    if (missing.length) {
-      throw new Error(`missing login value(s) for the flow's steps — nothing was opened: ${missing.map((r) => `${r} (set ${valueEnvNames(r, app)[0]})`).join(', ')}`);
-    }
+    const found = loginValues(valueRefsOf(fromFlow), app, values);
     ({ storageState } = await restoreSession({ ...rec, ...(entry ? { entry } : {}) }, found));
   }
 
   const lease = await openLease({ headless: !opts.headed, ...(storageState ? { storageState } : {}) });
+  await applyHandlers(lease.page, await handlersFor(app));
   const timeoutMs = await timeoutFor(app);
   // The same object the session adds login values to, so each step sees them.
-  const stepper = new Stepper(lease, {
+  const stepper = new Stepper(lease.page, {
     values,
     ...(timeoutMs !== undefined ? { timeoutMs } : {}),
-    lessonsFor: (ctx) => lessonsFor(app, ctx),
+    // Read each step: a lesson remembered during the session applies at once.
+    lessonsFor: async (ctx) => (await lessonMatcher(app))(ctx),
   }, [], () => false);
   const s: Session = {
     id: randomBytes(4).toString('hex'), app, lease, stepper, tried: [], startUrl, values,
@@ -245,9 +245,7 @@ export async function step(id: string, raw: Record<string, unknown>) {
   }
 
   // A commit runs only when allowed; saving proves a flow up to it anyway.
-  const fact = given.name ? (await destructiveControls(s.app)).get(given.name.toLowerCase()) : undefined;
-  const commits = destructiveReason({ action: given.action, ...(given.name ? { name: given.name } : {}), ...(given.role ? { role: given.role } : {}), url: page.url() })
-    ?? (fact && ['click', 'press'].includes(given.action) ? `a fact says it commits something real: ${fact}` : null);
+  const commits = commitSteps([{ ...given, url: page.url() }], await destructiveControls(s.app))[0]?.reason;
   if (commits && !s.allowPurchases) {
     return {
       ok: false, refused: commits,
@@ -257,13 +255,8 @@ export async function step(id: string, raw: Record<string, unknown>) {
 
   const n = s.tried.length;
   const event: RawEvent = { ...given, seq: n, ts: n, url: page.url(), resolution: 'script-literal' };
-  if (event.valueRef) {
-    const found = valuesFor(s, [event.valueRef]);
-    if (!(event.valueRef in found)) {
-      throw new Error(`no value for ${event.valueRef} — nothing was typed. Ask the user to add ${valueEnvNames(event.valueRef, s.app)[0]}=… to their env file (never to paste it in chat), or pass it in values at start`);
-    }
-    Object.assign(s.values, found);
-  }
+  // Nothing is typed without it: a missing one says which env line to add.
+  if (event.valueRef) Object.assign(s.values, loginValues([event.valueRef], s.app, s.values));
   const before = s.outline.length ? s.outline : await outlineOf(page);
   const signalsBefore = s.stepper.signals.length;
   const sigBefore = s.stepper.sigSequence.at(-1);

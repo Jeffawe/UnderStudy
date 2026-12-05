@@ -14,6 +14,8 @@
  */
 
 import { createHash } from 'node:crypto';
+import { pageOf } from '../core/sig.js';
+import { align } from '../core/align.js';
 import type { FindingDraft } from './findings.js';
 
 export interface DriftStep {
@@ -44,37 +46,10 @@ export interface Drift {
   diff: DriftStep[];
 }
 
-/** `/inventory.html#bf3dd322` → `/inventory.html` */
-const pageOf = (sig: string) => sig.slice(0, sig.lastIndexOf('#')) || sig;
-
-/** Longest-common-subsequence diff, so an inserted page lines up legibly. */
-function diffSequences(baseline: string[], current: string[]): DriftStep[] {
-  const n = baseline.length;
-  const m = current.length;
-  const lcs = Array.from({ length: n + 1 }, () => new Array<number>(m + 1).fill(0));
-  for (let i = n - 1; i >= 0; i--) {
-    for (let j = m - 1; j >= 0; j--) {
-      lcs[i]![j] = baseline[i] === current[j] ? lcs[i + 1]![j + 1]! + 1 : Math.max(lcs[i + 1]![j]!, lcs[i]![j + 1]!);
-    }
-  }
-  const out: DriftStep[] = [];
-  let i = 0;
-  let j = 0;
-  while (i < n && j < m) {
-    if (baseline[i] === current[j]) {
-      out.push({ change: 'same', sig: current[j]! });
-      i++;
-      j++;
-    } else if (lcs[i + 1]![j]! >= lcs[i]![j + 1]!) {
-      out.push({ change: 'removed', sig: baseline[i++]! });
-    } else {
-      out.push({ change: 'added', sig: current[j++]! });
-    }
-  }
-  while (i < n) out.push({ change: 'removed', sig: baseline[i++]! });
-  while (j < m) out.push({ change: 'added', sig: current[j++]! });
-  return out;
-}
+/** The two paths lined up, so an inserted page shows as one. */
+const diffSequences = (baseline: string[], current: string[]): DriftStep[] =>
+  align(baseline.length, current.length, (i, j) => baseline[i] === current[j]).map(({ i, j }) =>
+    j === undefined ? { change: 'removed', sig: baseline[i]! } : { change: i === undefined ? 'added' : 'same', sig: current[j]! });
 
 /**
  * A page that was removed and another state of the SAME page added is one
