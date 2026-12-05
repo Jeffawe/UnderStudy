@@ -2,11 +2,33 @@
 
 What changed in each release of `@jeffawe/understudy`. Newest first.
 
-## Unreleased
+## 0.8.1 — 2026-12-05
+
+### Fixed
+- **On SQL databases, an ObjectId stayed an ObjectId** only when Understudy
+  made it: a document inserted with its own `_id`, or an id set by an update,
+  came back as a plain object. Stores copied documents with `structuredClone`,
+  which drops the ObjectId type; they now copy them keeping it.
+
+### Changed
+- The docs, the site and the MCP server's comments no longer name particular
+  agents or clients: any MCP client works.
+
+## 0.8.0 — 2026-12-05
 
 **Upgrade every machine that shares a database.** The first time this version
 opens one, flows that extended another become flows built on it, and each
 variant's copy gets its own name; older versions don't read either.
+
+**If an agent uses Understudy, its setup changes:**
+- `understudy_answer` is `understudy_run` with `runId` and `answer`.
+- `understudy_record` is `understudy_session` with `do: "record"`.
+- `understudy_save_distilled` is `understudy_distill` with `distilled`.
+- `understudy_calibrate` and `understudy calibrate` are gone.
+- REASONER.md is no longer shipped: drop any `@REASONER.md` import. The MCP
+  server hands the agent its rules itself.
+- `run` runs one flow, and the planner is gone: a goal no flow does is built
+  from parts (`understudy_save` with `from`).
 
 ### Changed
 - **A flow can be built from others, at any depth.** `understudy_save { name,

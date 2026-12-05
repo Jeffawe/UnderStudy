@@ -6,8 +6,8 @@ in a database (SQLite by default, or MongoDB and others), so the user can ask fo
 a goal such as "test login" and you use the remembered app instead of clicking
 blindly through it.
 
-This file is the Codex entry point. Keep it small. How to use Understudy comes
-with its MCP server (its instructions and tool descriptions).
+This file is the entry point for agents that read `AGENTS.md`. Keep it small. How to
+use Understudy comes with its MCP server (its instructions and tool descriptions).
 
 ## Scope
 
