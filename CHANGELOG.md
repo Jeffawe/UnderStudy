@@ -2,7 +2,7 @@
 
 What changed in each release of `@jeffawe/understudy`. Newest first.
 
-## Unreleased
+## 0.9.0 — 2026-12-05
 
 ### Added
 - **Code for the exported test only** (`hints: { emitOnly: true }` on a code
