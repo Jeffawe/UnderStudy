@@ -23,7 +23,7 @@ const { recordLive } = await import('../src/adapters/recorder/live.js');
 const { replay } = await import('../src/core/replay.js');
 const { execute, prove } = await import('../src/flows/execute.js');
 const { close: closeDb } = await import('../src/store/db.js');
-const { loadSessionById } = await import('../src/core/auth-cache.js');
+const { loadSession } = await import('../src/core/auth-cache.js');
 const { recorderSource } = await import('../scripts/build-extension.js');
 import { startFixtureApp, type FixtureApp } from './fixture-app.js';
 
@@ -126,7 +126,7 @@ test('record a flow in an open tab, then replay it headless', { timeout: 120_000
   assert.ok(proven.result.sigSequence.at(-1)?.startsWith('/cart'));
   assert.equal(proven.signIn, 'not needed');
   assert.equal(proven.recording.entry, undefined, 'saved without a session');
-  assert.equal(await loadSessionById('shop', id!), undefined, 'the copied session was deleted');
+  assert.equal(await loadSession('shop', id!), undefined, 'the copied session was deleted');
 });
 
 test('the same actions record identically with the Playwright recorder', { timeout: 120_000 }, async () => {
@@ -199,7 +199,7 @@ test('ticked "I\'m signed in here": the flow starts signed in, no guessing', { t
   const proven = await prove(out.recording);
   assert.equal(proven.result.ok, true);
   assert.equal(proven.signIn, 'needed');
-  assert.ok(await loadSessionById('shop', out.recording.entry!.session!), 'the session is kept');
+  assert.ok(await loadSession('shop', out.recording.entry!.session!), 'the session is kept');
 });
 
 test('allowing a site starts the recording by itself — the popup closing no longer loses the click', { timeout: 120_000 }, async () => {

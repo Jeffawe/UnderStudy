@@ -7,50 +7,16 @@ dist/
 .env.*
 !.env.example
 
-# Local artifacts: traces are ~40MB each and never leave this machine
-.understudy/tmp/
-.understudy/traces/
-.understudy/shots/
-
-# Raw recordings. Credentials are redacted to value_refs at capture, but the
-# events still carry whatever was typed into ordinary fields — on a real app
-# that is customer data. Opt in per recording by force-adding a fixture.
-.understudy/recordings/
-
-# Exploration specs written up after driving an unknown flow by hand. Same
-# reasoning as recordings: the steps carry whatever was typed into a real form,
-# and the fixtures beside them can be patient photos.
-.understudy/explorations/
-
-# Saved browser sessions, keyed by a hash of the credentials that made them.
-# storageState holds live cookies and tokens — a credential in every meaningful
-# sense, and a shorter-lived one than a password but no less usable. Written
-# 0600 and never mirrored to the database for the same reason.
-.understudy/sessions/
-
-# Distiller cache, keyed by recording hash — regenerable, but expensive to lose
-.understudy/cache/
-.understudy/distilled/
-
-# Pending distillation requests — ephemeral scratch, regenerated on demand
-.understudy/requests/
-
-# Local cockroach data dir
-cockroach-data/
-
-# JSON dump of the old CockroachDB corpus (2026-11-18), input to the one-off
-# copy into MongoDB. Same contents as the database: run events and steps can
-# carry real form data, so it stays local.
-.understudy/export/
+# Local data from older versions and development: recordings, sessions,
+# uploads, exports, the archived CockroachDB-era docs. Recordings and uploads
+# carry whatever was typed or attached on a real app; sessions are live
+# credentials. Understudy now keeps its own in ~/.understudy.
+.understudy/
 
 # Playwright
 playwright/.auth/
 test-results/
 playwright-report/
-
-# Cloudflare Tunnel credentials
-.cloudflared/
-*.tunnel.json
 
 .DS_Store
 
@@ -61,13 +27,5 @@ playwright-report/
 # (An agent's own instruction file is ignored in .git/info/exclude.)
 ARCHITECTURE.md
 ROADMAP.md
-# The old CockroachDB-era working docs (BUILDING, PLAN, STATUS, STATUS-HISTORY),
-# archived 2026-11-18. Local only, as they always were.
-.understudy/legacy-docs/
-
-# Uploaded files copied in by the recorder. Ignored for the same reason
-# recordings are: a captured upload can be a photo of someone's ID.
-.understudy/fixtures/
-
 # Packaged extension zips (npm run extension:package)
 build/

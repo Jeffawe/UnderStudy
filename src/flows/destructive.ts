@@ -8,9 +8,8 @@
  * Two signals today, both readable from the steps alone:
  *   1. a control whose name commits something ("Place order", "Delete")
  *   2. the flow reaches a payment provider's site
- * The old version had three more that need stored knowledge (exploration
- * boundaries, facts, other destructive flows). They return with the safety
- * gate in phase 3 — see `git show legacy-cockroach:src/core/destructive.ts`.
+ * Facts add a third: a control a fact names (`marksDestructive`), passed to
+ * `commitSteps` as `controls`.
  */
 
 import type { Step } from '../store/types.js';
@@ -32,7 +31,7 @@ const PAYMENT_HOSTS =
  * (The old version judged every step, so a "Confirm password" field marked a
  * whole signup flow destructive.)
  */
-const COMMITTING_ACTIONS = new Set(['click', 'press', 'dispatch_click']);
+const COMMITTING_ACTIONS = new Set(['click', 'press']);
 
 /**
  * A link only goes somewhere: "Buy now" as a link opens the product page, and

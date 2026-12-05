@@ -19,6 +19,7 @@ import type { Cutoffs, Flow, Note, Step } from '../store/types.js';
 import { collections, vectorSearch } from '../store/db.js';
 import { checkVariant, pickVariant, resolveFlow, runsOf, variantDiff } from '../flows/variants.js';
 import { flowPagesChanged, type PageChange } from './pages.js';
+import { assemble, partNames } from '../flows/assemble.js';
 import { gapLines, gapsOf, loadGraph } from '../plan/graph.js';
 import { embed, embedderConfig, VOYAGE_DEFAULT, type EmbedderConfig } from '../store/embed.js';
 import { valuesFromEnv, valueEnvNames } from '../store/settings.js';
@@ -26,8 +27,9 @@ import { describeResponse, forced, humanUntil, literalValue, responseCheckOf, va
 
 export interface FlowMatch {
   slug: string;
-  /** This is the variant's copy of the flow, not the main one. */
+  /** This is the variant's copy (`slug` is `<flow>@<variant>`) of the flow `variantOf`. */
   variant?: string;
+  variantOf?: string;
   title: string;
   kind: Flow['kind'];
   madeBy: 'user' | 'agent';
@@ -56,9 +58,9 @@ export interface FlowMatch {
 /** One step of the flow to run, in a form an agent can drive from directly. */
 export interface BriefStep {
   n: number;
-  /** Its id: stays with it when steps around it change. An edit or an extending flow names it. */
+  /** Its id: stays with it when steps around it change. An edit names it. */
   id?: string;
-  /** It is the step of this flow it extends: change it there. */
+  /** It is a step of this flow or segment, which the flow is built on: change it there. */
   from?: string;
   action: string;
   role?: string;
@@ -88,7 +90,7 @@ export interface BriefStep {
 }
 
 /** Hints that aren't for whoever drives the step: `nth` has its own field, the others are bookkeeping. */
-const NOT_BRIEF = new Set(['nth', 'inputType', 'seamGapBefore', 'unparsedChainStep']);
+const NOT_BRIEF = new Set(['nth', 'inputType', 'unparsedChainStep']);
 
 /**
  * Pure: a stored step as an agent gets it. Short — css is left out when there's
@@ -179,8 +181,8 @@ export interface Recall {
   needs?: Need[];
   /** When known: the `{{variables}}` its steps use, and their defaults. Pass others in a run's values. */
   vars?: Record<string, string>;
-  /** When known and it extends another flow: which. Its steps marked `from` are that flow's. */
-  extends?: string;
+  /** When known and it is built on other flows or segments: which, in order. Its steps marked `from` are theirs. */
+  builtOn?: string[];
   /** Why the verdict, in one line a person can read. */
   why: string;
   flows: FlowMatch[];
@@ -191,11 +193,7 @@ export interface Recall {
   differsFromMain?: string[];
   /** The best flow's pages, seen looking different since it last passed. */
   pagesChanged?: PageChange[];
-  /**
-   * With steps: what memory is missing around the best flow — a state it needs
-   * that no flow establishes (a plan can only be told it already holds), or a
-   * page never recorded where it starts or ends (no seam is found there).
-   */
+  /** With steps: what memory lacks around the best flow — states it needs that no flow makes true, pages never recorded. */
   gaps?: string[];
 }
 
@@ -235,7 +233,7 @@ export function isKnown(top: number, second: number | undefined, rule: Cutoffs):
 /** Pure: the verdict for a ranked list of scores. Exported for tests. */
 export function judge(scores: number[], rule: Cutoffs): { verdict: Verdict; why: string } {
   const [top, second] = scores;
-  if (top === undefined) return { verdict: 'unknown', why: 'this app has no flows yet' };
+  if (top === undefined) return { verdict: 'unknown', why: 'no flow matches it' };
   const f = (n: number) => n.toFixed(2);
 
   if (isKnown(top, second, rule)) {
@@ -278,7 +276,7 @@ export function wordScore(goal: string, flow: Pick<Flow, 'slug' | 'title' | 'int
 }
 
 const toMatch = (f: Flow & { score?: number }, score: number): FlowMatch => ({
-  slug: f.slug, ...(f.variant ? { variant: f.variant } : {}), title: f.title, kind: f.kind, madeBy: f.madeBy ?? 'user', proven: f.proven !== false,
+  slug: f.slug, ...(f.variant ? { variant: f.variant, variantOf: f.variantOf ?? f.slug } : {}), title: f.title, kind: f.kind, madeBy: f.madeBy ?? 'user', proven: f.proven !== false,
   ...(f.proven === false && f.unprovenBecause ? { unprovenBecause: f.unprovenBecause } : {}),
   ...(f.provenUpTo !== undefined ? { provenUpTo: f.provenUpTo } : {}),
   ...(f.requires?.length ? { requires: f.requires } : {}), ...(f.establishes?.length ? { establishes: f.establishes } : {}), score,
@@ -389,75 +387,78 @@ async function withVariantNames(app: string, r: Recall, asked?: string): Promise
   if (!r.flows.length) return r;
   const { flows } = await collections();
   const copies = await flows
-    .find({ app, slug: { $in: r.flows.map((f) => f.slug) }, variant: { $exists: true, ...(asked ? { $ne: asked } : {}) } }, { projection: { slug: 1, variant: 1 } })
+    .find({ app, variantOf: { $in: r.flows.map((f) => f.variantOf ?? f.slug) }, variant: { $exists: true, ...(asked ? { $ne: asked } : {}) } }, { projection: { variantOf: 1, variant: 1 } })
     .toArray();
   if (!copies.length) return r;
   const named = (m: FlowMatch): FlowMatch => {
-    const v = copies.filter((c) => c.slug === m.slug).map((c) => c.variant!).sort();
+    const v = copies.filter((c) => c.variantOf === (m.variantOf ?? m.slug)).map((c) => c.variant!).sort();
     return v.length ? { ...m, variants: v } : m;
   };
   return { ...r, flows: r.flows.map(named), ...(r.best ? { best: named(r.best) } : {}) };
 }
 
 /** The best flow's steps and the login values they need, for an agent driving it itself. */
-async function plan(app: string, slug: string, variant?: string): Promise<Pick<Recall, 'steps' | 'needs' | 'vars' | 'extends'>> {
-  const flow = await resolveFlow(app, slug, variant);
-  if (!flow) return {};
-  const inherited = new Set(flow.extends?.inherited);
-  const steps = flow.steps.map((s, n) => ({ ...briefStep(s, n), ...(s.id && inherited.has(s.id) ? { from: flow.extends!.flow } : {}) }));
+function plan(app: string, flow: Flow): Pick<Recall, 'steps' | 'needs' | 'vars' | 'builtOn'> {
+  const parts = flow.parts ? partNames(flow.parts) : undefined;
+  const steps = flow.steps.map((s, n) => ({ ...briefStep(s, n), ...(parts && s.part !== undefined && parts[s.part] ? { from: parts[s.part]! } : {}) }));
   const refs = valueRefsOf(flow.steps);
   const found = valuesFromEnv(refs, app);
   const needs = refs.map((placeholder) => ({ placeholder, readFrom: valueEnvNames(placeholder, app), set: placeholder in found }));
   return {
     steps, ...(needs.length ? { needs } : {}),
     ...(flow.vars && Object.keys(flow.vars).length ? { vars: flow.vars } : {}),
-    ...(flow.extends ? { extends: flow.extends.flow } : {}),
+    ...(parts ? { builtOn: parts } : {}),
   };
 }
 
 /**
  * `withSteps`: when the verdict is known, also return the best flow's steps and
  * the login values it needs — what an agent driving the flow itself wants. Off
- * for the planner, which only needs to know which flow.
+ * for a run, which only needs to know which flow.
  */
 export async function recall(app: string, goal: string, opts: { limit?: number; withSteps?: boolean; variant?: string } = {}): Promise<Recall> {
   const found = await recallFlows(app, goal, opts);
   const r = await withVariantNames(app, found, opts.variant);
   if (!r.best) return r;
-  const flow = await resolveFlow(app, r.best.slug, r.best.variant);
-  const changed = flow ? await flowPagesChanged(app, flow, r.best.lastPassed) : [];
-  // How the flow connects to the rest of memory — only for whoever reads the
-  // steps; the planner asks its own questions of the graph.
-  const gaps = opts.withSteps ? gapsOf((await loadGraph(app, opts.variant)).gaps(), r.best.slug) : undefined;
+  // The best flow, read once for its steps, its pages and how it differs from main.
+  const stored = await resolveFlow(app, r.best.slug, r.best.variant);
+  if (!stored) return r;
+  // A part it is built from may be gone: say so, rather than fail the recall.
+  const flow = await assemble(stored, r.best.variant).catch((e: Error) => e);
+  if (flow instanceof Error) return { ...r, why: `${r.why} — but ${flow.message}` };
+  const changed = await flowPagesChanged(app, flow, r.best.lastPassed);
+  const gaps = opts.withSteps ? gapsOf((await loadGraph(app, r.best.variant)).gaps(), stored.slug) : undefined;
   const unmade = gaps?.unmadeStates.map((g) => g.state) ?? [];
   let why = r.why;
-  if (changed.length) why += ` — and since it last passed, ${changed.map((c) => c.page).join(', ')} ${changed.length === 1 ? 'has' : 'have'} been seen looking different (see pagesChanged)`;
-  if (unmade.length) why += ` — it needs ${unmade.join(', ')}, which no flow establishes: a plan can only be told it already holds (see gaps)`;
+  if (unmade.length) why += ` — it needs ${unmade.join(', ')}, which no flow establishes: ask the user whether it holds, or record the flow that makes it true (see gaps)`;
   const gapList = gaps ? gapLines(gaps) : [];
   return {
     ...r,
     why,
-    ...(r.best.variant ? { differsFromMain: await variantDiff(app, r.best.slug, r.best.variant) } : {}),
-    ...(changed.length ? { pagesChanged: changed } : {}),
     ...(gapList.length ? { gaps: gapList } : {}),
+    ...(opts.withSteps ? plan(app, flow) : {}),
+    ...(r.best.variant ? { differsFromMain: await variantDiff(app, r.best.variantOf!, r.best.variant, flow) } : {}),
+    ...(changed.length ? {
+      pagesChanged: changed,
+      why: `${why} — and since it last passed, ${changed.map((c) => c.page).join(', ')} ${changed.length === 1 ? 'has' : 'have'} been seen looking different (see pagesChanged)`,
+    } : {}),
   };
 }
 
-async function recallFlows(app: string, goal: string, opts: { limit?: number; withSteps?: boolean; variant?: string }): Promise<Recall> {
+async function recallFlows(app: string, goal: string, opts: { limit?: number; variant?: string }): Promise<Recall> {
   const limit = opts.limit ?? 5;
   const variant = checkVariant(opts.variant);
   const c = await collections();
   const needle = goal.trim().toLowerCase();
-  const steps = (slug: string) => (opts.withSteps ? plan(app, slug, variant) : Promise.resolve({}));
 
   // 1. The goal names a flow exactly: no search needed, and no doubt.
   const [exact] = pickVariant(await c.flows.find(
-    { app, $or: [{ slug: needle }, { title: { $regex: `^${needle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, $options: 'i' } }] },
+    { app, $or: [{ slug: needle }, { variantOf: needle }, { title: { $regex: `^${needle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, $options: 'i' } }] },
     { projection: { embedding: 0, steps: 0 } },
   ).toArray(), variant);
   if (exact) {
     const [best] = await withHistory(app, [toMatch(exact, 1)], variant) as [FlowMatch];
-    return { goal, method: 'exact', verdict: 'known', best, why: withWarnings('named exactly', best), flows: [best], notes: [], ...(await steps(best.slug)) };
+    return { goal, method: 'exact', verdict: 'known', best, why: withWarnings('named exactly', best), flows: [best], notes: [] };
   }
 
   // 2. By meaning, if there's a model.
@@ -480,13 +481,13 @@ async function recallFlows(app: string, goal: string, opts: { limit?: number; wi
     const { source, ...cutoffs } = rule;
     return {
       goal, method: 'meaning', verdict, why, flows: matches, cutoffs: { ...cutoffs, source },
-      ...(verdict === 'known' ? { best: matches[0]!, ...(await steps(matches[0]!.slug)) } : {}),
+      ...(verdict === 'known' ? { best: matches[0]! } : {}),
       notes: notes.map((n) => ({ kind: n.kind, text: n.text, score: n.score })),
     };
   }
 
   // 3. By words, with no model. Corpora are small, so scoring every flow is fine.
-  const all = pickVariant(await c.flows.find({ app }, { projection: { slug: 1, variant: 1, title: 1, intent: 1, kind: 1, madeBy: 1, proven: 1, unprovenBecause: 1, provenUpTo: 1, requires: 1, establishes: 1, destructive: 1, requiresSession: 1 } }).toArray(), variant);
+  const all = pickVariant(await c.flows.find({ app }, { projection: { slug: 1, variant: 1, variantOf: 1, title: 1, intent: 1, kind: 1, madeBy: 1, proven: 1, unprovenBecause: 1, provenUpTo: 1, requires: 1, establishes: 1, destructive: 1, requiresSession: 1 } }).toArray(), variant);
   const matches = all
     .map((f) => toMatch(f as Flow, wordScore(goal, f as Flow)))
     .filter((m) => m.score > 0);
@@ -494,6 +495,6 @@ async function recallFlows(app: string, goal: string, opts: { limit?: number; wi
   const { verdict, why } = judge(ranked.map((m) => m.score), WORDS);
   return {
     goal, method: 'words', verdict, why: verdict === 'known' ? withWarnings(why, ranked[0]) : why, flows: ranked, notes: [],
-    ...(verdict === 'known' ? { best: ranked[0]!, ...(await steps(ranked[0]!.slug)) } : {}),
+    ...(verdict === 'known' ? { best: ranked[0]! } : {}),
   };
 }

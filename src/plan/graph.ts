@@ -1,8 +1,8 @@
 /**
- * The graph-shaped questions planning asks of memory, behind one interface.
+ * The graph-shaped questions memory is asked, behind one interface.
  *
- * Memory is stored as documents (any database), but some of what the planner
- * needs is about how they connect:
+ * Memory is stored as documents (any database), but some of what building a
+ * flow from parts and recall need is about how they connect:
  *
  *   needsFor  which app states a chain of flows needs that nothing earlier in
  *             it makes true, and which flows make each true
@@ -12,7 +12,7 @@
  *   gaps      what's missing from memory itself: states nothing makes true,
  *             flows whose pages were never recorded
  *
- * A graph is built once per plan from one app's documents (the flows a run on
+ * A graph is built once per question from one app's documents (the flows a run on
  * that variant would see, and its pages), asked, and dropped. Apps hold
  * hundreds of documents, so building it is cheap, and it can never disagree
  * with the documents it came from.
@@ -50,11 +50,11 @@ export interface Click { from: string; to: string; role: string; name: string }
 
 /** States by name; flows in memory's order. */
 export interface Gaps {
-  /** Needed by some flow, made true by none: a plan can only be told it already holds. */
+  /** Needed by some flow, made true by none: the user says whether it holds, or a flow is recorded that makes it true. */
   unmadeStates: { state: string; neededBy: string[] }[];
   /** Made true by some flow, needed by none. Not wrong — often a flow's outcome — but a misspelt name looks like this too. */
   unusedStates: { state: string; establishedBy: string[] }[];
-  /** No page recorded where it starts or ends (a first step that waits or needs a person, or never proven), so no seam can be found to or from it. */
+  /** No page recorded where it starts or ends (a first step that waits or needs a person, or never proven), so no bridge can be found to or from it. */
   flowsWithoutPages: { slug: string; missing: ('start' | 'end')[] }[];
 }
 
@@ -105,7 +105,7 @@ export async function makeGraph(data: GraphData, engine = engineSetting()): Prom
     if (!why) return relate.relateGraph(data);
     if (!warned) {
       warned = true;
-      process.stderr.write(`understudy: the Relate graph engine can't load (${why}) — planning uses the plain one. Install @relate/relate, or set UNDERSTUDY_GRAPH=plain.\n`);
+      process.stderr.write(`understudy: the Relate graph engine can't load (${why}) — it uses the plain one. Install @relate/relate, or set UNDERSTUDY_GRAPH=plain.\n`);
     }
   }
   return plainGraph(data);
@@ -200,9 +200,9 @@ function pathTo(cameFrom: Map<string, Click>, sig: string, from: string): Click[
 /** Gaps as lines a person reads (doctor, `understudy graph`); none when there are none. */
 export function gapLines(gaps: Gaps): string[] {
   return [
-    ...gaps.unmadeStates.map((g) => `state "${g.state}" is needed by ${g.neededBy.join(', ')}, but no flow establishes it — a plan can only be told it already holds`),
+    ...gaps.unmadeStates.map((g) => `state "${g.state}" is needed by ${g.neededBy.join(', ')}, but no flow establishes it — ask whether it holds, or record a flow that makes it true`),
     ...gaps.unusedStates.map((g) => `state "${g.state}" is established by ${g.establishedBy.join(', ')}, and no flow needs it (fine for an outcome; check the spelling otherwise)`),
-    ...gaps.flowsWithoutPages.map((g) => `flow ${g.slug} has no recorded ${g.missing.join(' or ')} page, so no seam is found ${g.missing.length === 2 ? 'to or from' : g.missing[0] === 'start' ? 'to' : 'from'} it`),
+    ...gaps.flowsWithoutPages.map((g) => `flow ${g.slug} has no recorded ${g.missing.join(' or ')} page, so no bridge is found ${g.missing.length === 2 ? 'to or from' : g.missing[0] === 'start' ? 'to' : 'from'} it`),
   ];
 }
 

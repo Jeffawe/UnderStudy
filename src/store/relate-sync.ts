@@ -17,9 +17,9 @@
  *
  *   (:Flow)-[:IN_APP]->(:App)
  *   (:Flow)-[:REQUIRES|ESTABLISHES]->(:State {app, name})
- *   (:Flow)-[:CUT_FROM {steps}]->(:Flow)     (:Flow)-[:EXTENDS]->(:Flow)
+ *   (:Flow)-[:CUT_FROM {steps}]->(:Flow)     (:Flow)-[:BUILT_FROM {at}]->(:Flow)
  *   (:Flow)-[:STARTS_ON|ENDS_ON]->(:Page)    (:Page)-[:LINKS_TO {role, name, source}]->(:Page)
- *   (:Run)-[:PLANNED {at}]->(:Flow)          (:Run)-[:RAISED]->(:Finding)
+ *   (:Run)-[:RAN]->(:Flow)                   (:Run)-[:RAISED]->(:Finding)
  *   (:Understudy {format, flushedAt})        one, saying what wrote the file
  */
 
@@ -29,6 +29,7 @@ import { EJSON } from 'bson';
 import { SCHEMA, type Adapter } from './adapter.js';
 import { openSqlite } from './sqlite.js';
 import { mergeLinks } from '../memory/pages.js';
+import { partNames } from '../flows/assemble.js';
 import type { Finding, Flow, Page, Run } from './types.js';
 
 type Doc = Record<string, unknown>;
@@ -158,11 +159,11 @@ function write(run: Run_, docs: Record<string, Doc[]>): void {
     REQUIRES: { from: 'Flow', to: 'State', list: [] },
     ESTABLISHES: { from: 'Flow', to: 'State', list: [] },
     CUT_FROM: { from: 'Flow', to: 'Flow', list: [] },
-    EXTENDS: { from: 'Flow', to: 'Flow', list: [] },
+    BUILT_FROM: { from: 'Flow', to: 'Flow', list: [] },
     STARTS_ON: { from: 'Flow', to: 'Page', list: [] },
     ENDS_ON: { from: 'Flow', to: 'Page', list: [] },
     LINKS_TO: { from: 'Page', to: 'Page', list: [] },
-    PLANNED: { from: 'Run', to: 'Flow', list: [] },
+    RAN: { from: 'Run', to: 'Flow', list: [] },
     RAISED: { from: 'Run', to: 'Finding', list: [] },
   };
   const add = (type: string, from: string | undefined, to: string | undefined, props?: Doc) => {
@@ -175,7 +176,8 @@ function write(run: Run_, docs: Record<string, Doc[]>): void {
     for (const s of f.requires ?? []) add('REQUIRES', k, stateKey(f.app, s));
     for (const s of f.establishes ?? []) add('ESTABLISHES', k, stateKey(f.app, s));
     if (f.from) add('CUT_FROM', k, flowKey(f.app, f.from.flow), { steps: f.from.steps });
-    if (f.extends) add('EXTENDS', k, flowKey(f.app, f.extends.flow, f.variant));
+    // A part is used as this flow's variant has it, if it has one.
+    partNames(f.parts ?? []).forEach((part, at) => add('BUILT_FROM', k, (f.variant && flowKey(f.app, `${part}@${f.variant}`, f.variant)) || flowKey(f.app, part), { at }));
     if (f.startState) add('STARTS_ON', k, pageKey(f.app, f.startState));
     if (f.endState) add('ENDS_ON', k, pageKey(f.app, f.endState));
   }
@@ -186,7 +188,7 @@ function write(run: Run_, docs: Record<string, Doc[]>): void {
   }
   for (const r of docs.runs as unknown as Run[]) {
     const k = key('runs', r as unknown as Doc);
-    r.plan.forEach((slug, at) => add('PLANNED', k, flowKey(r.app, slug, r.variant), { at }));
+    for (const slug of r.plan) add('RAN', k, flowKey(r.app, slug, r.variant));
     for (const fp of r.findings ?? []) add('RAISED', k, findingKeys.get(`${r.app} ${fp}`));
   }
 

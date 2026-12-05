@@ -30,7 +30,7 @@ export async function reembed(): Promise<{ flows: number; notes: number; model: 
     { model: cfg.model, dims: cfg.dims, setAt: new Date() },
     { upsert: true },
   );
-  await ensureSchema();
+  await ensureSchema(true);
 
   return {
     flows: await write(flows, flowVectors),

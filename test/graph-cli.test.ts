@@ -63,10 +63,10 @@ test('understudy graph: writes a Relate file of the app, and lists its gaps', as
 test('recall (as the MCP tool calls it) says what memory is missing around the flow it found', async () => {
   const r = await recall('gym', 'book-class', { withSteps: true });
   assert.equal(r.best?.slug, 'book-class');
-  assert.deepEqual(r.gaps, ['state "has-bundle" is needed by book-class, but no flow establishes it — a plan can only be told it already holds']);
+  assert.deepEqual(r.gaps, ['state "has-bundle" is needed by book-class, but no flow establishes it — ask whether it holds, or record a flow that makes it true']);
   assert.match(r.why, /it needs has-bundle, which no flow establishes/);
   assert.equal((await recall('gym', 'log-in', { withSteps: true })).gaps, undefined, 'nothing missing around log-in');
-  assert.equal((await recall('gym', 'book-class')).gaps, undefined, 'the planner\'s recall (no steps) skips it');
+  assert.equal((await recall('gym', 'book-class')).gaps, undefined, 'recall without steps skips it');
 });
 
 test('understudy recall and doctor print the gaps', () => {
@@ -74,4 +74,13 @@ test('understudy recall and doctor print the gaps', () => {
   const doctor = cli('doctor');
   assert.match(doctor, /^graph {6}Relate, embedded$/m);
   assert.match(doctor, /^gap {8}gym: state "has-bundle" is needed by book-class/m);
+});
+
+test('building from parts: the page map bridges the gap, and a state no earlier part makes true is named', async () => {
+  const { buildFromParts } = await import('../src/flows/parts.js');
+  const { checkStep } = await import('../src/flows/save.js');
+  const built = await buildFromParts('gym', ['log-in', 'book-class'], { slug: 'log-in-and-book', ownStep: checkStep });
+  assert.deepEqual(built.parts, ['log-in', 'book-class']);
+  assert.deepEqual(built.bridges, ['before \'book-class\': the page map: "Schedule" leads from /home to /schedule']);
+  assert.deepEqual(built.unmet, ['\'book-class\' needs "has-bundle", which no part before it makes true']);
 });

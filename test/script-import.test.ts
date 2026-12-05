@@ -269,25 +269,18 @@ test('a person\'s step: read from human(), asked at replay, finished by their an
 });
 
 test('a failed step handed to a person in the open browser carries on from where they left it', { timeout: 60_000 }, async () => {
-  const { openLease } = await import('../src/core/browser.js');
   const { recording } = await parse(`
   await page.goto('/');
   await page.getByRole('button', { name: 'Sign in now' }).click();
   await expect(page.getByRole('heading', { name: 'Shop' })).toBeVisible();`, shop.url);
-  const lease = await openLease({ headless: true });
-  try {
-    const result = await replay(recording, {
-      lease, timeoutMs: 1500,
-      // The "person": does the step the recording got wrong — the button is "Log in".
-      onHandoff: async () => { await lease.page.getByRole('button', { name: 'Log in' }).click(); return { action: 'continue' }; },
-    });
-    assert.equal(result.ok, true, JSON.stringify(result.steps.filter((s) => !s.ok)));
-    assert.equal(result.steps[1]!.viaHandoff, true);
-    assert.equal(result.handoffs.length, 1);
-    assert.ok(result.steps[1]!.sig?.startsWith('/shop'), 'the page they left is where it carries on');
-  } finally {
-    await lease.close();
-  }
+  const result = await replay(recording, {
+    timeoutMs: 1500,
+    // The "person": does the step the recording got wrong — the button is "Log in".
+    onStuck: async (_stuck, page) => { await page.getByRole('button', { name: 'Log in' }).click(); return 'done'; },
+  });
+  assert.equal(result.ok, true, JSON.stringify(result.steps.filter((s) => !s.ok)));
+  assert.equal(result.steps[1]!.viaHandoff, true);
+  assert.ok(result.steps[1]!.sig?.startsWith('/shop'), 'the page they left is where it carries on');
 });
 
 test('waitForResponse becomes a wait for the server: every way a spec writes it, checked against what came back', { timeout: 60_000 }, async () => {
@@ -332,24 +325,17 @@ test('waitForResponse becomes a wait for the server: every way a spec writes it,
 });
 
 test('a person\'s step can end on a server answer the page never shows', { timeout: 60_000 }, async () => {
-  const { openLease } = await import('../src/core/browser.js');
   const { recording } = await parse(`
   await page.goto('/book');
   human('Book the visit from the admin console', { untilResponse: { url: '/api/visits', status: 201, field: 'commission.amount', above: 0 } });`, shop.url);
   assert.deepEqual(recording.events[1]!.hints?.untilResponse, { url: '/api/visits', status: 201, field: 'commission.amount', above: 0 });
-  const lease = await openLease({ headless: true });
-  try {
-    shop.set({ commission: 12 });
-    const result = await replay(recording, {
-      lease,
-      // The "person" books it elsewhere; nobody answers — the server's reply ends the step.
-      onHuman: () => { void lease.page.evaluate(() => fetch('/api/visits', { method: 'POST' })); return new Promise(() => {}); },
-    });
-    assert.equal(result.ok, true, JSON.stringify(result.steps.filter((s) => !s.ok)));
-    assert.equal(result.steps[1]!.viaHuman, 'page');
-  } finally {
-    await lease.close();
-  }
+  shop.set({ commission: 12 });
+  const result = await replay(recording, {
+    // The "person" books it elsewhere; nobody answers — the server's reply ends the step.
+    onHuman: (_req, _signal, page) => { void page.evaluate(() => fetch('/api/visits', { method: 'POST' })); return new Promise(() => {}); },
+  });
+  assert.equal(result.ok, true, JSON.stringify(result.steps.filter((s) => !s.ok)));
+  assert.equal(result.steps[1]!.viaHuman, 'page');
 });
 
 test('after a full pass, the last page is offered as checks of how it ended — headings, ticked boxes, status messages', { timeout: 60_000 }, async () => {

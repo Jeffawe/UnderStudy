@@ -7,36 +7,36 @@
  * parser library would be more code than it saves.
  */
 
-import { overridesOf, varsOf, withDefaults } from '../core/vars.js';
 import { recordLive } from '../adapters/recorder/live.js';
 import { parseScript } from '../adapters/recorder/script.js';
 import { startExtensionRecorder, DEFAULT_PORT, extensionDir, firefoxExtensionDir } from '../adapters/recorder/extension.js';
 import { listRecordings, loadRecording, saveRecording } from '../core/recording-store.js';
-import { loadSession, saveSession } from '../core/auth-cache.js';
-import { buildRecording, rebase, type RawRecording } from '../core/recording.js';
+import { authKey, loadSession, saveSession } from '../core/auth-cache.js';
+import { buildRecording, type RawRecording } from '../core/recording.js';
 import { checkVariant, dropVariant, promoteVariant, resolveFlow, runsOf, variantDiff } from '../flows/variants.js';
 import type { ReplayResult } from '../core/replay.js';
-import { execute, prove, MissingValuesError, type ExecuteOptions } from '../flows/execute.js';
-import { destructiveControls, remember } from '../memory/notes.js';
-import { commitSteps } from '../flows/destructive.js';
-import { start, answer, runPlan, type PlanState } from '../plan/planner.js';
+import { execute, MissingValuesError, type Executed, type ExecuteOptions } from '../flows/execute.js';
+import { remember } from '../memory/notes.js';
 import { distillRequest, saveDistilled } from '../flows/distill.js';
-import { readFile, writeFile, mkdir, chmod } from 'node:fs/promises';
+import { readFile, writeFile, mkdir } from 'node:fs/promises';
 import { join, resolve as resolvePath } from 'node:path';
 import { existsSync } from 'node:fs';
 import { chromium } from 'playwright';
 import { emitFlow, envName as emitEnvName, type Framework } from '../flows/emit.js';
-import { editFlow, recordingFrom, proveAndSave, proveByRun, proveFlow, slugify, type FlowChange, type ProveAndSave } from '../flows/save.js';
-import { extendRecording } from '../flows/extend.js';
+import { start, runGoal } from '../flows/run-goal.js';
+import { assemble } from '../flows/assemble.js';
+import { checkStep, editFlow, proveAndSave, proveFlow, runFlow, slugify, type FlowChange, type ProveAndSave } from '../flows/save.js';
+import { alignRecording, buildFromParts } from '../flows/parts.js';
 import type { Flow } from '../store/types.js';
-import { acceptPaths, recordRun, type RecordedRun } from '../flows/runs.js';
+import { acceptPaths, type RecordedRun } from '../flows/runs.js';
 import { listFindings, triage, type Verdict } from '../flows/findings.js';
 import { VERSION } from './version.js';
+import { defined } from '../core/defined.js';
 import { recall, stepLine, type Recall } from '../memory/recall.js';
 import { setPlaceholders, appPlaceholders } from '../memory/placeholders.js';
-import { setAppTimeout, timeoutFor } from '../store/app-settings.js';
+import { handlersFor, setAppHandlers, setAppTimeout, timeoutFor, type AppHandlers } from '../store/app-settings.js';
 import * as store from '../store/db.js';
-import { valueEnvName, readConfig, writeConfig, loadedFrom, HOME, expandHome, writeEnvValues } from '../store/settings.js';
+import { readConfig, writeConfig, loadedFrom, HOME, expandHome, writeEnvValues } from '../store/settings.js';
 
 // Piped into `head` and the pipe closed early: stop quietly, like other CLIs.
 process.stdout.on('error', (e: NodeJS.ErrnoException) => {
@@ -61,12 +61,18 @@ COMMANDS
   calibrate <app>       fit when recall calls a goal known, for this app and model
   record <app>          capture a flow in your own Chrome, with the extension
   extension             where the Chrome extension is, and how to load it
-  app <app>             an app's settings, e.g. --placeholder email, --timeout 20000
+  app <app>             an app's settings, e.g. --placeholder email, --timeout 20000,
+                        --dismiss button="Accept cookies" (clicked whenever it appears;
+                        repeatable, --no-dismiss clears), --dialogs accept|dismiss|default
   import <app> <file>   read an existing Playwright script into a recording
   recordings [app]      list captured recordings
   save <hash> "<name>"  prove a recording by replaying it, then save it as a flow
+  build <app> "<name>" <part>…
+                        a flow from saved flows and segments, in order; an argument
+                        that is JSON is a step of its own between them, e.g.
+                        '{"action":"click","role":"link","name":"Cart"}'
   flows <app>           list an app's saved flows and how each last ran
-  graph <app>           write the app's planning graph to a Relate file to open and
+  graph <app>           write the app's memory as a graph to a Relate file to open and
                         query (--out <file.rl>), and list what memory is missing
   replay <hash>         re-run a recording file headless
   replay <app> <flow>   re-run a saved flow; records the run, drift and findings
@@ -81,7 +87,6 @@ COMMANDS
   findings <app>        what looked broken, most severe first
   recall <app> "<goal>" what memory knows about a goal — nothing runs
   run <app> "<goal>"    find the flow that does the goal, and run it
-  answer <runId> <json> answer a question a planned run stopped on
   distill <app> <flow>  print a saved flow's steps for an agent to name and split
   remember <app> <file> store facts, lessons and findings from a JSON batch
   emit <app> <flow>     print a saved flow as a Playwright or Cypress test
@@ -118,9 +123,9 @@ REPLAY and SAVE
                         the main one — also for run, recall, prove, edit and emit
   --base-url <url>      run against the app at this address, e.g. a preview deploy
 
-SAVE
-  --extends <flow>      it is that flow plus steps of its own: it follows that
-                        flow's changes (the recording must do all of its steps)
+SAVE and BUILD
+  --from <flow>         save: the recording is built on that flow (repeatable, in
+                        order): it has all of its steps, and follows its changes
   --slug <name>         the flow's short name (default: made from the name)
   --intent <text>       what the flow is for, if different from its name
   --force               save even though the proving replay failed
@@ -131,7 +136,6 @@ FINDINGS
                         for a changed path the app made on purpose (repeatable)
 
 RUN
-  --sub-goal <text>     plan across several flows, in this order (repeatable)
   --flow <slug>         skip matching and run this flow (for an UNSURE match)
   --dry-run             say which flow would run, and run nothing
   plus --value, --headed, --allow-purchases as for replay
@@ -469,7 +473,8 @@ async function cmdRecord(positional: string[], flags: Flags) {
   // A saved session only makes sense when capture starts late: if the login is
   // part of what we're recording, restoring one would skip the very steps the
   // recording exists to capture.
-  const cached = armManually && !flags.has('fresh') ? await loadSession(slug, values) : undefined;
+  const key = authKey(slug, values);
+  const cached = armManually && key && !flags.has('fresh') ? await loadSession(slug, key) : undefined;
   if (cached) console.log(`session: restored (saved ${cached.savedAt})`);
   else if (armManually) console.log('session: none — sign in yourself before pressing Enter');
   console.log();
@@ -490,7 +495,7 @@ async function cmdRecord(positional: string[], flags: Flags) {
           // from, and the steps that follow may well log out of it.
           onArmed: async ({ context, sig }) => {
             console.log(`\narmed at ${sig}\n`);
-            const path = await saveSession(context, slug, values, sig);
+            const path = key ? await saveSession(slug, key, await context.storageState(), sig) : undefined;
             if (path) console.log(`session saved  ${path}`);
             return { sessionSaved: Boolean(path) };
           },
@@ -578,12 +583,28 @@ async function cmdApp(positional: string[], flags: Flags) {
     const out = await setAppTimeout(app, timeout === 'default' ? null : Number(timeout)).catch((e: Error) => fail(e.message));
     console.log(`${app}: a step may wait ${out.timeoutMs ? `${out.timeoutMs} ms` : 'the default (UNDERSTUDY_TIMEOUT_MS, else 10000 ms)'}`);
   }
+  // What pops up on its own: --dismiss button="Accept cookies" (repeatable), --dialogs accept|dismiss|default.
+  const dismiss = all(flags, 'dismiss');
+  const dialogs = str(flags.get('dialogs'));
+  const handled = dismiss.length || flags.has('no-dismiss') || dialogs !== undefined;
+  if (handled) {
+    const list = dismiss.map((d) => {
+      const at = d.indexOf('=');
+      return at > 0 ? { role: d.slice(0, at), name: d.slice(at + 1).replace(/^"|"$/g, '') } : fail(`--dismiss role=name, e.g. --dismiss button="Accept cookies", not ${d}`);
+    });
+    const h = await setAppHandlers(app, {
+      ...(dismiss.length ? { dismiss: list } : flags.has('no-dismiss') ? { dismiss: null } : {}),
+      ...(dialogs !== undefined ? { dialogs: dialogs === 'default' ? null : dialogs } : {}),
+    }).catch((e: Error) => fail(e.message));
+    printHandlers(app, h);
+  }
   const kinds = all(flags, 'placeholder');
   if (!kinds.length && !flags.has('no-placeholders')) {
-    if (timeout !== undefined) return;
+    if (timeout !== undefined || handled) return;
     const current = await appPlaceholders(app);
     console.log(`${app}: placeholders ${current.length ? current.join(', ') : 'passwords only (the default)'}`);
     console.log(`${app}: a step may wait ${(await timeoutFor(app)) ?? 10000} ms`);
+    printHandlers(app, await handlersFor(app));
     return;
   }
   const out = await setPlaceholders(app, flags.has('no-placeholders') ? [] : kinds).catch((e: Error) => fail(e.message));
@@ -594,6 +615,11 @@ async function cmdApp(positional: string[], flags: Flags) {
   }
   if (out.envFile) console.log(`moved the address(es) into ${out.envFile} — memory no longer holds them`);
   else if (out.placeholders.includes('email') && !out.converted.length) console.log('no email fields with stored addresses in its flows — new ones will be converted when saved');
+}
+
+/** What the app clicks away, and does with dialogs, at any step. */
+function printHandlers(app: string, h: AppHandlers) {
+  console.log(`${app}: dismisses ${h.dismiss?.length ? h.dismiss.map((d) => `${d.role} "${d.name}"`).join(', ') : 'nothing'} whenever it appears; dialogs ${h.dialogs ?? 'dismissed (the default)'}`);
 }
 
 /** Where the Chrome extension is, and how to load it — it ships inside the package. */
@@ -667,13 +693,18 @@ async function cmdImport(positional: string[], flags: Flags) {
  * Run a recording with everything around it (saved session, lessons, stale
  * sessions) via flows/execute.ts, and say what's worth knowing as it goes.
  */
-async function executeWithReport(recording: RawRecording, flags: Flags, opts: { useLessons: boolean; stopBefore?: number }): Promise<ReplayResult> {
+async function executeWithReport(recording: RawRecording, flags: Flags, opts: { useLessons: boolean }): Promise<ReplayResult> {
   const values = valuesFromFlags(flags);
   const x = await withLoginValues(values, (v) => execute(recording, {
     values: v, headed: flags.has('headed'), useLessons: opts.useLessons, ...personAtTerminal(),
-    ...(opts.stopBefore !== undefined ? { stopBefore: opts.stopBefore } : {}),
   }))
     .catch((e: Error) => fail(e.message));
+  printExecuted(x);
+  return x.result;
+}
+
+/** What a run found out besides its steps: sessions, lessons, ignored values. */
+function printExecuted(x: Executed) {
   if (x.sessionRestoredFrom) console.log(`session: restored (saved ${x.sessionRestoredFrom})`);
   if (x.staleSession) {
     console.log('the restored session did not land where it was recorded, and has been discarded.');
@@ -682,7 +713,6 @@ async function executeWithReport(recording: RawRecording, flags: Flags, opts: { 
   }
   if (x.lessons?.fired) console.log(`lessons  ${x.lessons.fired} fired, ${x.lessons.helped} on steps that have failed before\n`);
   if (x.unusedValues?.length) console.log(`note     no step uses ${x.unusedValues.join(', ')} — misspelt? It was ignored\n`);
-  return x.result;
 }
 
 /** `replay <hash>` runs a recording file; `replay <app> <flow>` runs a saved flow and records the run. */
@@ -697,50 +727,34 @@ async function cmdReplay(positional: string[], flags: Flags) {
 }
 
 async function cmdReplayFlow(app: string, slug: string, flags: Flags) {
-  await runSavedFlow(app, slug, flags, { mode: 'replay' });
+  await runSavedFlow(app, slug, flags);
 }
 
 /**
- * Run one saved flow: the safety gate, the replay, and recording the run.
- * Shared by `replay <app> <flow>` and `run <app> "<goal>"`.
+ * Run one saved flow (flows/save.ts runFlow): the safety gate, the replay, and
+ * recording the run. Shared by `replay <app> <flow>` and `run <app> "<goal>"`.
  */
-async function runSavedFlow(app: string, slug: string, flags: Flags, how: { mode: 'replay' | 'run'; goal?: string }) {
+async function runSavedFlow(app: string, slug: string, flags: Flags) {
   const variant = variantFlag(flags);
   const flow = await resolveFlow(app, slug, variant);
   if (!flow) fail(`no flow '${slug}' for app '${app}'`, `understudy flows ${app}`);
   if (flow.variant) console.log(`variant  ${flow.variant}'s copy of '${slug}'`);
   else if (variant) console.log(`variant  ${variant} has no copy of '${slug}' — running the main flow`);
-
-  // Up to the commit: the first step that commits something, counting facts.
-  const untilCommit = flags.has('until-commit') && !flags.has('allow-purchases');
-  const commit = untilCommit ? commitSteps(withDefaults(flow.steps, { ...flow.vars, ...valuesFromFlags(flags) }), await destructiveControls(app))[0] : undefined;
-
-  // The safety gate: a destructive flow does something real every time it runs.
-  if (!flags.has('allow-purchases') && !untilCommit) {
-    if (flow.destructive) {
-      fail(`'${slug}' is marked destructive (${flow.destructiveBecause}) — running it may place a real order`, 'pass --until-commit to run up to that step, or --allow-purchases if running it is genuinely fine');
-    }
-    const controls = await destructiveControls(app);
-    const hit = withDefaults(flow.steps, { ...flow.vars, ...valuesFromFlags(flags) }).find((s) => s.name && ['click', 'press', 'dispatch_click'].includes(s.action) && controls.has(s.name.toLowerCase()));
-    if (hit) fail(`'${slug}' clicks "${hit.name}", which a fact says commits something real: ${controls.get(hit.name!.toLowerCase())}`, 'pass --allow-purchases if that is genuinely fine');
-  }
-
   console.log(`running ${app}/${slug} — ${flow.title}\n`);
   if (flow.proven === false) console.log(`note: '${slug}' is UNPROVEN (${flow.unprovenBecause}) — this run will tell.\n`);
   const baseUrl = str(flags.get('base-url'));
-  const recording = baseUrl ? rebase(recordingFrom(flow), baseUrl) : recordingFrom(flow);
-  if (baseUrl) console.log(`against  ${new URL(recording.startUrl).origin} (saved on ${new URL(flow.startUrl).origin})\n`);
-  if (commit) console.log(`stopping before step ${commit.index}: ${commit.reason}\n`);
-  const result = await executeWithReport(recording, flags, { useLessons: true, ...(commit ? { stopBefore: recording.events[commit.index]!.seq } : {}) });
-  printReplay(result);
-  const vars = overridesOf(varsOf(flow.steps), flow.vars, valuesFromFlags(flags));
-  const run = await recordRun({
-    app, flow: slug, result, steps: flow.steps, mode: how.mode, ...(how.goal ? { goal: how.goal } : {}), ...(flow.proven === false ? { unproven: true } : {}),
-    ...(variant ? { variant } : {}), vars,
-  });
-  if (await proveByRun(app, slug, result, 0, variant, vars)) console.log(`\nproven   '${slug}' passed, so it's no longer marked unproven`);
-  printRunReport(run);
-  if (!result.ok) process.exitCode = 3;
+  if (baseUrl) console.log(`against  ${baseUrl} (saved on ${new URL(flow.startUrl).origin})\n`);
+
+  const out = await withLoginValues(valuesFromFlags(flags), (values) => runFlow(flow, defined({
+    values, headed: flags.has('headed'), ...personAtTerminal(), stop: flags.has('until-commit') ? 'commit' as const : undefined,
+    allowPurchases: flags.has('allow-purchases'), baseUrl, variant,
+  }))).catch((e: Error) => fail(e.message));
+  if (out.commit) console.log(`stopped before step ${out.commit.index}: ${out.commit.reason}\n`);
+  printExecuted(out);
+  printReplay(out.result);
+  if (out.newlyProven) console.log(`\nproven   '${slug}' passed, so it's no longer marked unproven`);
+  printRunReport(out.run);
+  if (!out.result.ok) process.exitCode = 3;
 }
 
 // --- recall / run ------------------------------------------------------------
@@ -767,7 +781,7 @@ function printRecall(r: Recall, showSteps = false) {
     }
   }
   if (r.differsFromMain?.length) {
-    console.log(`\n${r.best!.slug} @${r.best!.variant}, against the main flow:`);
+    console.log(`\n${r.best!.slug}, against the main flow:`);
     for (const line of r.differsFromMain) console.log(`  ${line}`);
   }
   for (const need of r.needs ?? []) {
@@ -794,85 +808,37 @@ async function cmdRun(positional: string[], flags: Flags) {
   if (!app || !goalWords.length) fail('run needs an app and a goal', 'understudy run myapp "log in"');
   const goal = goalWords.join(' ');
 
-  const picked = str(flags.get('flow'));
-  if (picked) return runSavedFlow(app, picked, flags, { mode: 'run', goal });
-
-  // Several sub-goals: plan across flows, bridging the seams between them.
-  const subGoals = all(flags, 'sub-goal');
-  if (subGoals.length) {
-    const state = await start({
-      app, goal, subGoals,
-      ...(flags.has('dry-run') ? { dryRun: true } : {}),
-      ...(flags.has('allow-purchases') ? { allowPurchases: true } : {}),
-      ...(flags.has('until-commit') ? { stopBeforeCommit: true } : {}),
-      ...(variantFlag(flags) ? { variant: variantFlag(flags)! } : {}),
-      ...(str(flags.get('base-url')) ? { baseUrl: str(flags.get('base-url'))! } : {}),
-    });
-    return reportPlan(state, flags);
-  }
-
-  const r = await recall(app, goal, variantFlag(flags) ? { variant: variantFlag(flags)! } : {});
-  printRecall(r);
-
-  if (r.verdict !== 'known' || !r.best) {
-    console.log(
-      r.verdict === 'unsure'
-        ? `\nnot running — no flow is clearly this goal, and it may not be in memory at all.\n` +
-            `  if one of the flows above IS it:  understudy run ${app} "${goal}" --flow <slug>\n` +
-            `  if none is:                       understudy record ${app}`
-        : `\nnot running — nothing in memory does this. Record it: understudy record ${app}`,
-    );
-    process.exitCode = 4;
-    return;
-  }
-  if (flags.has('dry-run')) {
-    console.log(`\ndry run — would run ${r.best.slug}${r.best.destructive ? ' (DESTRUCTIVE: needs --allow-purchases)' : ''}`);
-    return;
-  }
-  console.log();
-  await runSavedFlow(app, r.best.slug, flags, { mode: 'run', goal });
-}
-
-/** Show where planning got to, and run it if it's complete. */
-async function reportPlan(state: PlanState, flags: Flags) {
-  if (state.status === 'waiting') {
-    console.log(`run ${state.runId} is waiting for an answer:\n`);
-    console.log(JSON.stringify(state.question, null, 1));
-    console.log(`\nanswer it:  understudy answer ${state.runId} '<json>'`);
-    process.exitCode = 5;
-    return;
-  }
+  // The same run an agent gets (flows/run-goal.ts): which flow, whether it may run, then run it.
+  const state = await start(defined({
+    app, goal, flow: str(flags.get('flow')), dryRun: flags.has('dry-run'), allowPurchases: flags.has('allow-purchases'),
+    stopBeforeCommit: flags.has('until-commit'), variant: variantFlag(flags), baseUrl: str(flags.get('base-url')),
+  })).catch((e: Error) => fail(e.message));
   if (state.status === 'blocked') {
-    console.log(`BLOCKED — ${state.why}`);
-    if (state.detail) console.log(JSON.stringify(state.detail, null, 1));
+    console.log(`not running — ${state.why}`);
+    const closest = (state.detail as { closest?: { slug: string; title: string; score: number }[] } | undefined)?.closest ?? [];
+    for (const f of closest) console.log(`  ${f.score.toFixed(3)}  ${f.slug.padEnd(32)} ${f.title}`);
+    if (closest.length) console.log(`
+  if one of these IS it:  understudy run ${app} "${goal}" --flow <slug>\n  if none is:             understudy build ${app} "${goal}" <part>…, or understudy record ${app}`);
     process.exitCode = 4;
     return;
   }
-  console.log(`plan     ${state.plan.join('  →  ')}`);
-  for (const s of state.seams) console.log(`seam     before ${s.before}: ${s.how}`);
+  const flow = await resolveFlow(app, state.flow, variantFlag(flags));
+  console.log(`running ${app}/${state.flow}${flow ? ` — ${flow.title}` : ''}`);
+  if (state.requires?.length) console.log(`needs    ${state.requires.join(', ')} to be true already for this account`);
+  if (flow?.proven === false) console.log(`note     '${state.flow}' is UNPROVEN (${flow.unprovenBecause}) — this run will tell.`);
   if (state.dryRun) {
     console.log('\ndry run — nothing ran');
     return;
   }
   console.log();
-  const values = valuesFromFlags(flags);
-  const { executed, recorded, nowProven, commit } = await withLoginValues(values, (v) => runPlan(state.runId, { values: v, headed: flags.has('headed'), ...personAtTerminal() }))
+  const out = await withLoginValues(valuesFromFlags(flags), (values) => runGoal(state.runId, { values, headed: flags.has('headed'), ...personAtTerminal() }))
     .catch((e: Error) => fail(e.message));
-  if (executed.lessons?.fired) console.log(`lessons  ${executed.lessons.fired} fired, ${executed.lessons.helped} on steps that have failed before\n`);
-  printReplay(executed.result);
-  if (commit && executed.result.stoppedBefore !== undefined) console.log(`stopped  before step ${commit.index} (${commit.reason}) — checked, not pressed`);
-  printRunReport(recorded);
-  for (const slug of nowProven) console.log(`proven   '${slug}' passed, so it's no longer marked unproven`);
-  if (!executed.result.ok) process.exitCode = 3;
-}
-
-/** Answer a planning question: understudy answer <runId> '{"steps":[…]}' */
-async function cmdAnswer(positional: string[], flags: Flags) {
-  const [runId, json] = positional;
-  if (!runId || !json) fail('answer needs a run id and a JSON answer', `understudy answer <runId> '{"subGoals":["…"]}'`);
-  let reply: unknown;
-  try { reply = JSON.parse(json); } catch { fail('the answer must be JSON'); }
-  await reportPlan(await answer(runId, reply).catch((e: Error) => fail(e.message)), flags);
+  if (out.commit && out.executed.result.stoppedBefore !== undefined) console.log(`stopped before step ${out.commit.index}: ${out.commit.reason}\n`);
+  printExecuted(out.executed);
+  printReplay(out.executed.result);
+  for (const slug of out.nowProven) console.log(`\nproven   '${slug}' passed, so it's no longer marked unproven`);
+  printRunReport(out.recorded);
+  if (!out.executed.result.ok) process.exitCode = 3;
 }
 
 /**
@@ -889,7 +855,11 @@ async function cmdDistill(positional: string[], flags: Flags) {
   }
   const saved = await saveDistilled(app, flow, JSON.parse(await readFile(file, 'utf8'))).catch((e: Error) => fail(e.message));
   console.log(`distilled ${app}/${saved.flow}`);
-  for (const s of saved.segments) console.log(`  segment ${s.slug.padEnd(32)} ${s.steps} steps${s.replaced ? '  (replaced the existing one)' : ''}`);
+  for (const s of saved.segments) {
+    console.log(`  segment ${s.slug.padEnd(32)} ${s.steps} steps${s.status === 'same' ? '  (already there, the same steps: one copy)' : s.status === 'replaced' ? '  (replaced the existing one:)' : ''}`);
+    for (const line of s.diff ?? []) console.log(`          ${line}`);
+  }
+  if (saved.unproven?.length) console.log(`  must be proven again: ${saved.unproven.join(', ')}`);
   if (saved.lessons.written || saved.lessons.alreadyKnown) console.log(`  lessons ${saved.lessons.written} new, ${saved.lessons.alreadyKnown} already known`);
 }
 
@@ -965,16 +935,38 @@ async function cmdSave(positional: string[], flags: Flags) {
   const loaded = await loadRecording(hash).catch(() => fail(`no recording '${hash}'`, 'understudy recordings'));
   const slug = str(flags.get('slug'));
   const intent = str(flags.get('intent'));
-  const base = str(flags.get('extends'));
-  const ext = base
-    ? await extendRecording(loaded, base, { slug: slug ?? slugify(titleWords.join(' ')), ...(variantFlag(flags) ? { variant: variantFlag(flags)! } : {}) }).catch((e: Error) => fail(e.message))
+  const parts = all(flags, 'from');
+  const aligned = parts.length
+    ? await alignRecording(loaded, parts, { slug: slug ?? slugify(titleWords.join(' ')), ...(variantFlag(flags) ? { variant: variantFlag(flags)! } : {}) }).catch((e: Error) => fail(e.message))
     : undefined;
-  const recording = ext?.recording ?? loaded;
+  const recording = aligned?.recording ?? loaded;
   await saveAndReport(recording, titleWords.join(' '), {
-    ...(ext ? { extends: ext.extends } : {}),
+    ...(aligned ? { parts: aligned.parts } : {}),
     values: valuesFromFlags(flags), headed: flags.has('headed'),
     verify: !flags.has('no-verify'), force: flags.has('force'),
     ...(slug ? { slug } : {}), ...(intent ? { intent } : {}),
+    ...(variantFlag(flags) ? { variant: variantFlag(flags)! } : {}),
+  });
+}
+
+/** build <app> "<name>" <part>… — a flow from saved parts, proven like any save. */
+async function cmdBuild(positional: string[], flags: Flags) {
+  const [app, name, ...from] = positional;
+  if (!app || !name || !from.length) fail('build needs an app, a name, and the flows it is built from', 'understudy build shop "buy then return" log-in buy-a-mug request-a-return');
+  const parts = from.map((p) => {
+    if (!p.trim().startsWith('{')) return p;
+    try { return JSON.parse(p) as Record<string, unknown>; } catch { return fail(`not a step: ${p}`); }
+  });
+  const slug = str(flags.get('slug'));
+  const built = await buildFromParts(app, parts, {
+    slug: slug ?? slugify(name), ownStep: checkStep, ...(variantFlag(flags) ? { variant: variantFlag(flags)! } : {}),
+  }).catch((e: Error) => fail(e.message));
+  for (const b of built.bridges) console.log(`bridge   ${b}`);
+  for (const u of built.unmet) console.log(`unmet    ${u}`);
+  await saveRecording(built.recording);
+  await saveAndReport(built.recording, name, {
+    parts: built.parts, madeBy: 'user', values: valuesFromFlags(flags), headed: flags.has('headed'), verify: !flags.has('no-verify'), force: flags.has('force'),
+    ...(slug ? { slug } : {}), ...(str(flags.get('intent')) ? { intent: str(flags.get('intent'))! } : {}),
     ...(variantFlag(flags) ? { variant: variantFlag(flags)! } : {}),
   });
 }
@@ -1224,9 +1216,9 @@ async function cmdFlows(positional: string[]) {
     const status = last ? `${last.status} ${last.startedAt.toISOString().slice(0, 16).replace('T', ' ')}` : 'never run';
     const marks = [f.proven === false && 'UNPROVEN', f.provenUpTo !== undefined && `proven to step ${f.provenUpTo}`, f.destructive && 'DESTRUCTIVE', f.requiresSession && 'needs session', f.kind === 'segment' && 'segment', f.madeBy === 'agent' && 'made by an agent']
       .filter(Boolean).join(', ');
-    const name = f.variant ? `${f.slug} @${f.variant}` : f.slug;
+    const name = f.slug;
     console.log(`  ${name.padEnd(32)} ${status.padEnd(24)} ${f.title}${marks ? `  [${marks}]` : ''}`);
-    if (f.variant) for (const line of (await variantDiff(app, f.slug, f.variant)).slice(0, 6)) console.log(`      ${line}`);
+    if (f.variant) for (const line of (await variantDiff(app, f.variantOf ?? f.slug, f.variant)).slice(0, 6)) console.log(`      ${line}`);
   }
 }
 
@@ -1316,7 +1308,7 @@ async function cmdEmit(positional: string[], flags: Flags) {
   if (framework !== 'playwright-ts' && framework !== 'cypress-js') fail('--framework must be playwright-ts or cypress-js');
   const flow = await resolveFlow(app, slug, variantFlag(flags));
   if (!flow) fail(`no flow '${slug}' for app '${app}'`, `understudy flows ${app}`);
-  const out = emitFlow(flow, framework);
+  const out = emitFlow(await assemble(flow, variantFlag(flags)), framework, await handlersFor(app));
   const file = str(flags.get('out'));
   if (file) {
     await writeFile(file, out.code);
@@ -1365,12 +1357,12 @@ async function main() {
     case 'prove': return cmdProve(rest, flags);
     case 'edit': return cmdEdit(rest, flags);
     case 'save': return cmdSave(rest, flags);
+    case 'build': return cmdBuild(rest, flags);
     case 'flows': return cmdFlows(rest);
     case 'graph': return cmdGraph(rest, flags);
     case 'findings': return cmdFindings(rest, flags);
     case 'recall': return cmdRecall(rest, flags);
     case 'run': return cmdRun(rest, flags);
-    case 'answer': return cmdAnswer(rest, flags);
     case 'distill': return cmdDistill(rest, flags);
     case 'remember': return cmdRemember(rest);
     case 'emit': return cmdEmit(rest, flags);

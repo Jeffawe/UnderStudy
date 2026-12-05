@@ -1,6 +1,7 @@
 /**
  * Per-app settings that change how its flows run, beyond placeholders
- * (memory/placeholders.ts): today, how long a step may wait.
+ * (memory/placeholders.ts): how long a step may wait, and what to do with
+ * things that pop up on their own (handlers, below).
  *
  * Replay waits 10 s for each step's element, URL or response. An app that is
  * slow on purpose (a login that takes 15 s to become usable) needs longer, and
@@ -38,6 +39,58 @@ export async function timeoutFor(app: string): Promise<number | undefined> {
     .then((a) => a?.timeoutMs)
     .catch(() => undefined);
   return own ?? envTimeoutMs();
+}
+
+/**
+ * What pops up on its own, at any step of any flow, and what to do about it:
+ * a cookie banner, a newsletter popup, a "stay signed in?" prompt, the
+ * browser's own confirm(). Not steps — a flow would need a copy for every
+ * place one might appear, and drift would see each as a change. Replay and an
+ * exported test both handle them the way Playwright does (addLocatorHandler,
+ * page.on('dialog')).
+ */
+export interface AppHandlers {
+  dismiss?: { role: string; name: string }[];
+  dialogs?: 'accept' | 'dismiss';
+}
+
+/** The app's handlers. Like timeouts, a database that can't be reached means none. */
+export async function handlersFor(app: string): Promise<AppHandlers> {
+  const a = await collections()
+    .then(({ apps }) => apps.findOne({ slug: app }, { projection: { dismiss: 1, dialogs: 1 } }))
+    .catch(() => null);
+  return { ...(a?.dismiss?.length ? { dismiss: a.dismiss } : {}), ...(a?.dialogs ? { dialogs: a.dialogs } : {}) };
+}
+
+/** Set the app's handlers; null clears one. Every problem at once. */
+export async function setAppHandlers(app: string, set: { dismiss?: unknown; dialogs?: unknown }): Promise<AppHandlers & { app: string }> {
+  const problems: string[] = [];
+  const $set: Record<string, unknown> = {};
+  const $unset: Record<string, ''> = {};
+  if (set.dismiss === null) $unset.dismiss = '';
+  else if (set.dismiss !== undefined) {
+    const list = Array.isArray(set.dismiss) ? set.dismiss : [];
+    if (!Array.isArray(set.dismiss)) problems.push('dismiss must be a list of {"role", "name"}');
+    list.forEach((d, i) => {
+      const { role, name } = (d ?? {}) as { role?: unknown; name?: unknown };
+      if (typeof role !== 'string' || !role.trim() || typeof name !== 'string' || !name.trim()) problems.push(`dismiss[${i}] needs role and name, e.g. {"role":"button","name":"Accept cookies"}`);
+    });
+    if (!list.length) $unset.dismiss = '';
+    else $set.dismiss = list.map((d) => ({ role: String((d as { role: string }).role).trim(), name: String((d as { name: string }).name).trim() }));
+  }
+  if (set.dialogs === null) $unset.dialogs = '';
+  else if (set.dialogs !== undefined) {
+    if (set.dialogs !== 'accept' && set.dialogs !== 'dismiss') problems.push('dialogs must be "accept" or "dismiss"');
+    else $set.dialogs = set.dialogs;
+  }
+  if (problems.length) throw new Error(`nothing changed:\n- ${problems.join('\n- ')}`);
+  const { apps } = await collections();
+  await apps.updateOne(
+    { slug: app },
+    { ...(Object.keys($set).length ? { $set } : {}), ...(Object.keys($unset).length ? { $unset } : {}), $setOnInsert: { slug: app, name: app, urls: {}, createdAt: new Date() } },
+    { upsert: true },
+  );
+  return { app, ...(await handlersFor(app)) };
 }
 
 /** Set (or, with null, clear) how long a step of this app may wait. */

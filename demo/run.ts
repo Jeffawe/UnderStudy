@@ -1,15 +1,16 @@
 /**
- * `npm run demo` — Understudy planning a goal no recorded flow covers, from a
- * memory kept in Relate, against the Small Goods store.
+ * `npm run demo` — Understudy putting together a goal no recorded flow covers,
+ * from a memory kept in Relate, against the Small Goods store.
  *
  *   1. copy demo/memory.rl to a scratch folder (the committed file stays as is)
  *   2. understudy flows      the memory, rebuilt from the Relate file
- *   3. understudy graph      the planning graph, and what memory is missing
- *   4. understudy run        "request a return" for a new shopper: the planner
- *                            asks which flows make the states it needs true
- *                            (answered here as an agent would), joins them,
- *                            and runs the plan headless
- *   5. the run, read back from the Relate file with Cypher
+ *   3. understudy graph      memory as a graph, and what it is missing
+ *   4. understudy build      "pay with store credit and return it", from the
+ *                            segments of two recordings; the page map bridges
+ *                            the gap between them, and the graph names the
+ *                            state no part makes true (the demo account holds it)
+ *   5. understudy run        the new flow, end to end, headless
+ *   6. the flow and its run, read back from the Relate file with Cypher
  *
  * Every step is the real CLI, printed before it runs. `--local` serves the
  * store on localhost and runs against it instead of the hosted copy
@@ -44,18 +45,14 @@ const env = {
 const tsx = import.meta.resolve('tsx');
 const cliPath = join(repo, 'src/entry/cli.ts');
 
-/** Exit codes the CLI uses: 0 done, 5 a planned run is waiting for an answer. */
+/** The CLI, printed before it runs. */
 function understudy(...args: string[]): string {
   console.log(dim(`$ understudy ${args.map((a) => (/[\s{"]/.test(a) ? `'${a}'` : a)).join(' ')}`));
   const r = spawnSync(process.execPath, ['--import', tsx, cliPath, ...args], { cwd: scratch, env, encoding: 'utf8' });
   process.stdout.write(r.stdout);
-  if (r.status !== 0 && r.status !== 5) throw new Error(`understudy ${args[0]} exited ${r.status}: ${r.stderr.trim() || r.stdout.trim().split('\n').at(-1)}`);
+  if (r.status !== 0) throw new Error(`understudy ${args[0]} exited ${r.status}: ${r.stderr.trim() || r.stdout.trim().split('\n').at(-1)}`);
   return r.stdout;
 }
-
-// What an agent would answer to each state question here: a new shopper has
-// no order and an empty cart, so run the segment that makes each true.
-const AGENT: Record<string, string> = { 'has-order': 'check-out', 'cart-has-item': 'add-to-cart' };
 
 async function main() {
   let server: ReturnType<typeof spawn> | undefined;
@@ -71,33 +68,31 @@ async function main() {
     say('1. What memory holds — rebuilt from the Relate file');
     understudy('flows', 'small-goods');
 
-    say('2. The planning graph, and what memory is missing');
+    say('2. Memory as a graph, and what it is missing');
     understudy('graph', 'small-goods', '--out', join(scratch, 'graph.rl'));
 
-    say('3. A goal no recorded flow covers: request a return, as a new shopper');
-    const sub = ['--sub-goal', 'log in to the store', '--sub-goal', 'request a return for an order'];
-    const base_ = local ? ['--base-url', base] : [];
-    let out = understudy('run', 'small-goods', 'request a return', ...sub, '--allow-purchases', ...base_);
-    for (let i = 0; i < 5; i++) {
-      const waiting = /run (\w+) is waiting for an answer:\s*(\{[\s\S]*?\n\})/.exec(out);
-      if (!waiting) break;
-      const [, runId, json] = waiting;
-      const question = JSON.parse(json!) as { kind: string; state?: string };
-      const use = question.kind === 'state' ? AGENT[question.state!] : undefined;
-      if (!use) throw new Error(`the demo has no scripted answer for: ${json}`);
-      console.log(`\n${bold('agent')} ${question.state} isn't true for a new shopper — run ${use} first`);
-      out = understudy('answer', runId!, JSON.stringify({ use }), '--allow-purchases', ...base_);
-    }
+    say('3. A goal no recorded flow covers: pay with store credit, then return the order');
+    console.log('   log-in and apply-gift-card come from one recording, the rest from another');
+    const goal = 'pay with store credit and return it';
+    understudy('build', 'small-goods', goal, 'log-in', 'apply-gift-card', 'find-the-stoneware-mug', 'add-to-cart', 'check-out', 'request-a-return', '--no-verify');
+    console.log(`\n${bold('agent')} the demo account has a gift card, so has-gift-card holds — nothing to record`);
+
+    say('4. Run it, end to end');
+    const out = understudy('run', 'small-goods', goal, '--allow-purchases', ...(local ? ['--base-url', base] : []));
     if (!/PASSED/.test(out)) throw new Error('the run did not pass');
 
-    say('4. The run, read back from the Relate file');
-    const query = `MATCH (r:Run {goal: 'request a return'}) WITH r ORDER BY r.startedAt DESC LIMIT 1
-MATCH (r)-[p:PLANNED]->(f:Flow)
-OPTIONAL MATCH (f)-[:REQUIRES]->(s:State)<-[:ESTABLISHES]-(m:Flow)<-[:PLANNED]-(r)
-RETURN r.status AS run, p.at AS step, f.slug AS flow, s.name AS needs, m.slug AS madeBy ORDER BY step`;
+    say('5. The flow and its run, read back from the Relate file');
+    const query = `MATCH (f:Flow {slug: 'pay-with-store-credit-and-return-it'})-[b:BUILT_FROM]->(p:Flow)
+OPTIONAL MATCH (p)-[:CUT_FROM]->(r:Flow)
+OPTIONAL MATCH (p)-[:REQUIRES]->(s:State)
+RETURN b.at AS at, p.slug AS part, r.slug AS cutFrom, s.name AS needs ORDER BY at`;
     console.log(dim(query));
     const { default: relate } = await import('@relate/relate');
-    console.table(relate.Database.open(memory, { readOnly: true }).connect().query(query).rows);
+    const db = relate.Database.open(memory, { readOnly: true }).connect();
+    console.table(db.query(query).rows);
+    const runs = `MATCH (r:Run)-[:RAN]->(f:Flow {slug: 'pay-with-store-credit-and-return-it'}) RETURN r.status AS run, r.startedAt AS at ORDER BY at`;
+    console.log(dim(runs));
+    console.table(db.query(runs).rows);
 
     say('Open it yourself');
     console.log(`  ${memory}  — the memory after this run (demo/memory.rl is unchanged)`);

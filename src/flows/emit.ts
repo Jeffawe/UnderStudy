@@ -13,7 +13,8 @@
  */
 
 import type { Flow, Step } from '../store/types.js';
-import { forced, humanUntil, literalValue, responseCheckOf, valueRefsOf, type ResponseCheck } from '../core/recording.js';
+import type { AppHandlers } from '../store/app-settings.js';
+import { forced, humanUntil, literalValue, responseCheckOf, testIdSelector, valueRefsOf, LOOKUP_METHOD, type ResponseCheck } from '../core/recording.js';
 import { urlGlob } from '../core/replay.js';
 import { valueEnvName } from '../store/settings.js';
 
@@ -63,11 +64,6 @@ function narrow(s: Step, loc: string, pw: boolean, warn: (w: string) => void): s
   if (typeof h.nth === 'number') loc += h.nth < 0 ? '.last()' : pw ? `.nth(${h.nth})` : `.eq(${h.nth})`;
   return loc;
 }
-
-/** hints.by → the Playwright lookup that found the name (script.ts NameLookup). */
-const NAME_LOOKUP: Record<string, string> = {
-  placeholder: 'getByPlaceholder', label: 'getByLabel', title: 'getByTitle', alt: 'getByAltText',
-};
 
 /** A text matcher as source: a regex stays a regex. */
 const matcher = (s: Step, flag: 'valueRegex' | 'urlRegex', flags: 'valueFlags' | 'urlFlags') =>
@@ -154,8 +150,8 @@ function playwrightLocator(s: Step, warn: (w: string) => void): string {
   const scope = s.frameHint ? `page.frameLocator(${quote(`[id$="${s.frameHint}"]`)})` : 'page';
   if (s.role && s.name) return `${scope}.getByRole(${quote(s.role)}, { name: ${nameOf(s)}${s.exact ? ', exact: true' : ''} })`;
   // Not getByTestId: it only looks at data-testid unless the project reconfigures it.
-  if (s.testId) return `${scope}.locator(${quote(`[${s.testIdAttr ?? 'data-testid'}="${s.testId}"]`)})`;
-  if (s.name) return `${scope}.${NAME_LOOKUP[String(s.hints?.by)] ?? 'getByText'}(${nameOf(s)}${s.exact ? ', { exact: true }' : ''})`;
+  if (s.testId) return `${scope}.locator(${quote(testIdSelector(s))})`;
+  if (s.name) return `${scope}.${LOOKUP_METHOD[String(s.hints?.by)] ?? 'getByText'}(${nameOf(s)}${s.exact ? ', { exact: true }' : ''})`;
   if (s.css) {
     warn(`"${describe(s)}" is addressed only by CSS — it breaks on any markup change`);
     return `${scope}.locator(${quote(s.css)})`;
@@ -165,7 +161,7 @@ function playwrightLocator(s: Step, warn: (w: string) => void): string {
 }
 
 function cypressLocator(s: Step, warn: (w: string) => void): string {
-  if (s.testId) return `cy.get(${quote(`[${s.testIdAttr ?? 'data-testid'}="${s.testId}"]`)})`;
+  if (s.testId) return `cy.get(${quote(testIdSelector(s))})`;
   if (s.role && s.name) {
     // Cypress has no role engine: a real loss of precision, so say so.
     warn(`"${describe(s)}" used role + name, which Cypress can't express; emitted as a text match`);
@@ -177,7 +173,19 @@ function cypressLocator(s: Step, warn: (w: string) => void): string {
   return `cy.get('TODO')`;
 }
 
-export function emitFlow(flow: Flow, framework: Framework = 'playwright-ts'): Emitted {
+/** The app's handlers (store/app-settings.ts), so the test handles what pops up the way replay does. */
+function handlerLines(h: AppHandlers | undefined, pw: boolean, warn: (w: string) => void): string[] {
+  if (!h) return [];
+  const lines: string[] = [];
+  if (h.dialogs) lines.push(pw ? `page.on('dialog', (d) => d.${h.dialogs}());` : `cy.on('window:confirm', () => ${h.dialogs === 'accept'});`);
+  for (const d of h.dismiss ?? []) {
+    if (pw) lines.push(`await page.addLocatorHandler(page.getByRole(${quote(d.role)}, { name: ${quote(d.name)} }), async (c) => { await c.click(); });`);
+    else warn(`"${d.name}" is clicked whenever it appears in replay; this Cypress output can't do that`);
+  }
+  return lines;
+}
+
+export function emitFlow(flow: Flow, framework: Framework = 'playwright-ts', handlers?: AppHandlers): Emitted {
   const warnings: string[] = [];
   const warn = (w: string) => warnings.push(w);
   const required = new Set<string>();
@@ -185,7 +193,7 @@ export function emitFlow(flow: Flow, framework: Framework = 'playwright-ts'): Em
   if (flow.destructive) warnings.push(`this flow is DESTRUCTIVE (${flow.destructiveBecause}) — running it commits a real action`);
   if (flow.requiresSession) warnings.push('this flow starts signed in; the generated test starts signed out — add a login first');
 
-  const lines: string[] = [];
+  const lines: string[] = handlerLines(handlers, framework === 'playwright-ts', warn);
   /** Where each action's code starts: a response wait is set up just before the one it answers. */
   const actionsAt: number[] = [];
   for (const [i, s] of flow.steps.entries()) {
@@ -244,6 +252,11 @@ export function emitFlow(flow: Flow, framework: Framework = 'playwright-ts'): Em
         break;
       }
       case 'wait_text': lines.push(pw ? `await page.getByText(${value}).waitFor();` : `cy.contains(${value});`); break;
+      case 'code':
+        // As written: it runs with page, context and request, which a Playwright test has as fixtures.
+        if (pw) lines.push(...(s.value ?? '').split('\n'));
+        else { warn(`a code step is Playwright code, which this Cypress output can't run; emitted as a comment`); lines.push(...(s.value ?? '').split('\n').map((l) => `// ${l}`)); }
+        break;
       case 'wait_response': {
         const check = responseCheckOf(s.value, s.hints);
         if (!check) break;

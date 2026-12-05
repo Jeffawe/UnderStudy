@@ -11,15 +11,14 @@
 
 import type { ObjectId } from 'bson';
 import type { ReplayResult } from '../core/replay.js';
-import type { Run, Step } from '../store/types.js';
+import type { Page, Run, Step } from '../store/types.js';
+import type { UpdateOne } from '../store/adapter.js';
+import { pageSeen } from '../memory/pages.js';
 import { collections } from '../store/db.js';
 import { compareToHistory, driftFinding, type Drift } from './drift.js';
 import { extractFindings, saveFindings, type FindingDraft } from './findings.js';
 import { stepFingerprint } from '../core/fingerprint.js';
 import { resolveFlow, runsOf } from './variants.js';
-
-/** `/inventory.html#bf3dd322` → `/inventory.html` */
-const pageOf = (sig: string) => sig.slice(0, sig.lastIndexOf('#')) || sig;
 
 /** How many recent passed runs drift compares with. */
 const LOOKBACK = 5;
@@ -93,25 +92,21 @@ export async function recordRun(opts: {
   await saveFindings(c.findings, app, drafts, now);
 
   // 3. Pages, and the control that led from one to the next.
+  // All in one write, in order.
+  const writes: UpdateOne<Page>[] = [];
   let prev: string | undefined;
   for (const outcome of result.steps) {
     const sig = outcome.sig;
     if (!sig) continue;
     const step = steps[outcome.seq];
     const via = step?.role && step.name ? { role: step.role, name: step.name } : undefined;
-    await c.pages.updateOne(
-      { app, sig },
-      // What it looked like, kept so the next visit can say what changed.
-      { $set: { lastSeen: now, ...(outcome.outline ? { outline: outcome.outline, outlineAt: now } : {}) }, $setOnInsert: { app, sig, urlPattern: pageOf(sig), links: [], firstSeen: now } },
-      { upsert: true },
-    );
+    writes.push(pageSeen(app, sig, now, outcome.outline));
     // A link belongs to the page it leaves FROM: "on prev, clicking `via` leads to sig".
     // Walked, so trusted as a step in longer routes (memory/pages.ts mergeLinks).
-    if (prev && prev !== sig && via) {
-      await c.pages.updateOne({ app, sig: prev }, { $addToSet: { links: { to: sig, via, source: 'run' } } });
-    }
+    if (prev && prev !== sig && via) writes.push({ updateOne: { filter: { app, sig: prev }, update: { $addToSet: { links: { to: sig, via, source: 'run' } } } } });
     prev = sig;
   }
+  if (writes.length) await c.pages.bulkWrite(writes);
 
   // 4. The run. One whose path changed waits to be accepted before it
   // counts as history — see Run.accepted.

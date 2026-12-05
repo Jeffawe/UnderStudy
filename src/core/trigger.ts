@@ -1,11 +1,10 @@
 /**
  * Is this lesson trigger one that can fire as written?
  *
- * Lessons match by JSONB containment against a `StepContext` (lessons.ts), and
- * containment makes two mistakes silent. An empty trigger is contained by
- * EVERY context, so it fires on every step. A key the context never carries
- * (`urlPattern` for `url_pattern`) is contained by NO context, so the lesson
- * never fires and still looks exactly like one whose step simply has not come
+ * A lesson applies to a step when every field of its trigger equals the
+ * step's (`lessonMatcher`, memory/notes.ts), which makes two mistakes silent.
+ * An empty trigger matches EVERY step. A key a step never carries
+ * (`urlPattern` for `url_pattern`) matches NO step, so the lesson never fires and still looks exactly like one whose step simply has not come
  * up yet — observed on a real corpus, on the one lesson that explained why a
  * page rendered empty.
  *
@@ -13,7 +12,7 @@
  * own module so `distill.ts` can validate without importing the database.
  */
 
-/** The only keys a step context ever carries — see `StepContext` in lessons.ts. */
+/** The only keys a step carries for a lesson to match — see `LessonContext` in replay.ts. */
 export const TRIGGER_KEYS = ['url_pattern', 'action', 'role', 'name'] as const;
 
 /** Everything wrong with a trigger, or [] when it is usable. */

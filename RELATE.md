@@ -1,12 +1,12 @@
 # Relate graph engine
 
 Branch `relate`, for the Relate by Neo4j hackathon (due 2026-12-11): the
-graph-shaped parts of planning answered by a graph.
+graph-shaped questions about memory answered by a graph.
 
 ## Decided 2026-12-02
 
 - **Relate is an engine, not a store.** Documents stay in whatever database is
-  used. Per plan, the flows the run would see (`pickVariant`) and their pages
+  used. Per question, the flows the run would see (`pickVariant`) and their pages
   are loaded into an in-memory Relate graph and queried. `graph.rl` is only an
   export to inspect. Reason: a `.rl` file allows one process at a time (even
   readers), and the CLI and MCP server share memory.
@@ -15,8 +15,8 @@ graph-shaped parts of planning answered by a graph.
   oracle. On by default on `relate`, off on `main`. `@relate/relate`
   (Apache-2.0, ~24 MB native) installs like the other drivers.
 - **v1 graph:** Flow, State, Page, Finding, Run nodes; REQUIRES, ESTABLISHES,
-  CUT_FROM, EXTENDS, STARTS_ON/ENDS_ON, LINKS_TO {role, name, source, seen},
-  PLANNED, RAISED. No Step nodes until a question needs them. `authenticated`
+  CUT_FROM, BUILT_FROM {at}, STARTS_ON/ENDS_ON, LINKS_TO {role, name, source},
+  RAN, RAISED. No Step nodes until a question needs them. `authenticated`
   stays a precondition, not a State.
 - **Page links get `source`** (`run` | `agent`); links saved before that have
   none and are left out of trusted routes. Writers only add (`$addToSet`, since
@@ -53,10 +53,24 @@ have it:
 - Found doing it: SQL stores turned ObjectIds into plain objects when copying a
   document that already had one (`structuredClone`); fixed for every store.
 
+## Planner removed (2026-12-04, merged from main)
+
+Main dropped the planner: a run is one flow, and a goal no flow covers is a
+new flow built from parts (`understudy build`, `understudy_save { from }`).
+The graph now answers for that:
+- `route`: a bridge between two parts is up to four clicks through the page
+  map (`src/flows/bridge.ts`), not only one.
+- `needsFor`: a build lists states a part needs that no earlier part makes
+  true (`unmet`).
+- `gaps`: in recall and doctor, worded for asking the user or recording the
+  flow that makes a state true.
+- Edges: `EXTENDS` became `BUILT_FROM {at}` (one per part, a variant's copy
+  when it has one); `PLANNED {at}` became `RAN`. The demo builds "pay with
+  store credit and return it" from two recordings' segments and runs it.
+
 ## Built
 
-1. `Graph` interface and `plainGraph` (`src/plan/graph.ts`); planner states
-   and seams ask it.
+1. `Graph` interface and `plainGraph` (`src/plan/graph.ts`).
 2. Relate engine (`src/plan/relate.ts`), passing the same cases plus a
    randomized cross-check against `plainGraph` (`test/graph.test.ts`).
 3. `UNDERSTUDY_GRAPH=relate|plain` (default `relate` here; set
@@ -64,11 +78,10 @@ have it:
    can't load. `understudy graph <app> --out <file.rl>` exports the graph and
    prints gaps. The full suite passes on both engines.
 
-4. Page links record `source`: runs `run`, seam answers `agent`, merged on
+4. Page links record `source`: runs `run`, agents `agent`, merged on
    read (`src/memory/pages.ts` `mergeLinks`).
 
-5. Gaps in recall (`gaps`, with steps only: the planner's own recall skips
-   building a graph) and in `understudy doctor`.
+5. Gaps in recall (`gaps`, with steps only) and in `understudy doctor`.
 
 ## Next
 

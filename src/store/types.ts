@@ -41,6 +41,10 @@ export interface App {
   placeholders?: PlaceholderKind[];
   /** How long one step may wait, in ms — overrides UNDERSTUDY_TIMEOUT_MS. See store/app-settings.ts. */
   timeoutMs?: number;
+  /** Controls to click whenever they appear, in any flow: a cookie banner's "Accept", a newsletter popup's "Close". */
+  dismiss?: { role: string; name: string }[];
+  /** What to do with the browser's own dialogs (confirm, alert): Playwright dismisses them unless told. */
+  dialogs?: 'accept' | 'dismiss';
   /**
    * Goals to fit recall's known/unknown cutoffs from (`understudy calibrate`).
    * Kept so `reembed` can re-fit them for a new model without asking again.
@@ -79,10 +83,12 @@ export interface Flow {
   slug: string;
   /**
    * Set on a copy of a flow made for one version of the app — a branch, a
-   * preview deploy — so testing it never replaces the main flow. Absent on the
+   * preview deploy — so testing it never replaces the main flow. A copy is
+   * named `<flow>@<variant>`; `variantOf` is the flow it copies. Absent on the
    * main flow, never null. See flows/variants.ts.
    */
   variant?: string;
+  variantOf?: string;
   title: string;
   /** What the flow is FOR, phrased the way someone would ask for it. */
   intent: string;
@@ -151,11 +157,13 @@ export interface Flow {
    */
   vars?: Record<string, string>;
   /**
-   * This flow is another flow plus steps of its own: a reference, so fixing
-   * the other flow fixes this one. `steps` and `vars` are the full result, so
-   * everything that reads a flow reads this one the same way. See flows/extend.ts.
+   * Built from other flows or segments, in order, with steps of its own
+   * between them: `[{ flow: "log-in" }, { steps: [...] }, { flow: "check-out" }]`.
+   * References, not copies: `steps` is empty, `vars` holds only its own
+   * defaults, and flows/assemble.ts puts the full list together when it is
+   * read or run. See flows/parts.ts.
    */
-  extends?: FlowExtends;
+  parts?: FlowPart[];
   /** The text that gets embedded and searched: title + intent + outcome. */
   searchText: string;
   embedding?: number[];
@@ -163,16 +171,8 @@ export interface Flow {
   updatedAt: Date;
 }
 
-export interface FlowExtends {
-  /** The flow it starts as (its variant's copy, for a variant). */
-  flow: string;
-  /** Ids of the steps that are that flow's, as last copied. The rest of `steps` are this flow's own. */
-  inherited: string[];
-  /** Its own defaults: for its own steps, and where it picks differently from that flow. */
-  vars?: Record<string, string>;
-  /** Steps of that flow its own steps come after, which that flow no longer has. Until re-saved, it can't follow that flow's changes. */
-  lost?: string[];
-}
+/** One part of a flow built from others: another flow or segment, by name, or steps of its own. */
+export type FlowPart = { flow: string } | { steps: Step[] };
 
 export interface Page {
   _id?: ObjectId;
@@ -293,12 +293,11 @@ export interface Run {
   /** Where each flow of `plan` starts in `steps`, so an accepted path can update each flow. */
   starts?: number[];
   /**
-   * waiting: planning paused on a question for the agent (`question` says what).
-   * planned: a dry run — the plan is complete, nothing ran.
-   * blocked: the plan can't be completed (a sub-goal with no flow, a gap between flows).
+   * planned: the flow is chosen and may run; a dry run stays here.
+   * blocked: it can't run (no flow clearly does the goal, or it would commit something).
    */
-  status: 'waiting' | 'planned' | 'passed' | 'failed' | 'blocked';
-  /** The flow slugs bound, in order. */
+  status: 'planned' | 'passed' | 'failed' | 'blocked';
+  /** The flows run, in order: one for a goal, as many as were proven together otherwise. */
   plan: string[];
   /** One line per step: what it did and where it ended up. `fingerprint` identifies the step across runs. */
   steps: { seq: number; action: string; ok: boolean; sig?: string; error?: string; fingerprint?: string }[];
@@ -309,19 +308,10 @@ export interface Run {
   /** Fingerprints of the findings this run raised. */
   findings: string[];
   durationMs: number;
-  /** Set while status is 'waiting': the question the agent must answer. */
-  question?: Record<string, unknown>;
   /** Why the run is blocked, in one line. */
   blockedBecause?: string;
-  /** Planning progress, so a run can pause for a question and pick up where it left off. */
+  /** How a goal's run was asked for, kept until it runs. */
   planning?: {
-    subGoals?: string[];
-    /** Flow slug bound to each sub-goal, in order. */
-    bound?: string[];
-    /** Steps to insert BEFORE plan[i], for i ≥ 1. Missing entry = not resolved yet. */
-    seams?: Record<string, { steps: Step[]; how: string }>;
-    /** How each required state was satisfied: by running a flow first, or because it already holds. */
-    states?: Record<string, { use: string } | { holds: true }>;
     dryRun?: boolean;
     allowPurchases?: boolean;
     /** Run up to the first commit step, check its control, and stop there. */

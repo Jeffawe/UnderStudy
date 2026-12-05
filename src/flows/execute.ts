@@ -10,13 +10,16 @@
  * caller decides how to show it.
  */
 
-import { loadSession, forgetSession, loadSessionById, forgetSessionById, type StorageState } from '../core/auth-cache.js';
+import { authKey, loadSession, forgetSession, type StorageState } from '../core/auth-cache.js';
 import { valueRefsOf, type RawRecording } from '../core/recording.js';
 import { overridesOf, varsInText, varsOf } from '../core/vars.js';
-import { replay, type ReplayOptions, type ReplayResult } from '../core/replay.js';
-import { foldLessons, lessonsFor } from '../memory/notes.js';
+import { replay, type ReplayOptions, type ReplayResult, type StuckStep } from '../core/replay.js';
+import { foldLessons, lessonMatcher } from '../memory/notes.js';
 import { valuesFromEnv, valueEnvNames, reloadEnvFiles, writableEnvFile } from '../store/settings.js';
-import { timeoutFor } from '../store/app-settings.js';
+import { handlersFor, timeoutFor } from '../store/app-settings.js';
+import { defined } from '../core/defined.js';
+
+export type { StuckStep };
 
 /** A login value a recording needs, and where it may be set. */
 export interface MissingValue {
@@ -46,12 +49,20 @@ export class MissingValuesError extends Error {
   }
 }
 
-/** The login values this recording needs that neither `given` nor the environment supply. */
-export function missingValuesFor(recording: RawRecording, given: Record<string, string> = {}): MissingValue[] {
+/**
+ * The login values these references need, from `given` or the environment
+ * (env files re-read, so a line just added counts). Throws MissingValuesError
+ * naming any that neither has — checked BEFORE a browser opens: a run that
+ * reached the password step without a password would spend a real login
+ * attempt, and some apps lock the account after a few.
+ */
+export function loginValues(refs: Iterable<string>, app: string, given: Record<string, string> = {}): Record<string, string> {
   reloadEnvFiles();
-  const refs = new Set(valueRefsOf(recording.events));
-  const found = { ...valuesFromEnv(refs, recording.appSlug), ...given };
-  return [...refs].filter((r) => !(r in found)).map((r) => ({ placeholder: r, setOneOf: valueEnvNames(r, recording.appSlug) }));
+  const wanted = [...new Set(refs)];
+  const values = { ...valuesFromEnv(wanted, app), ...given };
+  const missing = wanted.filter((r) => !(r in values));
+  if (missing.length) throw new MissingValuesError(missing.map((r) => ({ placeholder: r, setOneOf: valueEnvNames(r, app) })));
+  return values;
 }
 
 export interface ExecuteOptions {
@@ -79,19 +90,8 @@ export interface ExecuteOptions {
   timeoutMs?: number;
 }
 
-/** A step that failed, put to a person who can see the browser. */
-export interface StuckStep {
-  seq: number;
-  action: string;
-  target?: string;
-  error: string;
-  url: string;
-}
-
 export interface Executed {
   result: ReplayResult;
-  /** Value references the recording needs that weren't supplied. */
-  missingValues: string[];
   /** Values used for its `{{variables}}` that differ from the defaults (core/vars.ts). */
   vars?: Record<string, string>;
   /** Values passed that no step uses, so nothing used them — usually a misspelt variable. */
@@ -102,6 +102,10 @@ export interface Executed {
   sessionRestoredFrom?: string;
 }
 
+/** Where a recording's saved session is: under the tab's id, or under the login values it was made with. */
+const sessionKey = (recording: RawRecording, values: Record<string, string>) =>
+  recording.entry?.session ?? authKey(recording.appSlug, values);
+
 /**
  * The saved session a recording that starts signed in needs. A late-armed
  * recording starts signed in; a cold browser would land on a login page and
@@ -109,12 +113,12 @@ export interface Executed {
  */
 export async function restoreSession(recording: RawRecording, values: Record<string, string>): Promise<{ storageState?: StorageState; savedAt?: string }> {
   if (!recording.entry?.requiresSession) return {};
-  const sessionId = recording.entry.session;
-  const cached = sessionId ? await loadSessionById(recording.appSlug, sessionId) : await loadSession(recording.appSlug, values);
+  const key = sessionKey(recording, values);
+  const cached = key ? await loadSession(recording.appSlug, key) : undefined;
   if (!cached) {
     throw new Error(
-      sessionId
-        ? `this starts from the signed-in tab it was recorded in, and that saved session (${sessionId}) is gone or older ` +
+      recording.entry.session
+        ? `this starts from the signed-in tab it was recorded in, and that saved session (${recording.entry.session}) is gone or older ` +
             'than 12 hours — record it again from the extension, or start the plan with a flow that logs in'
         : 'this starts from a signed-in browser, and no saved session matches these credentials — pass the same ' +
             '--value credentials it was recorded with, re-record with --arm-manually, or start the plan with a flow that logs in',
@@ -124,72 +128,41 @@ export async function restoreSession(recording: RawRecording, values: Record<str
 }
 
 export async function execute(recording: RawRecording, opts: ExecuteOptions = {}): Promise<Executed> {
-  if (recording.entry?.prelude?.length) {
-    throw new Error(
-      `this starts after other flows (${recording.entry.prelude.join(' -> ')}), and preludes are parked in the rewrite — ` +
-        're-record it with --arm-manually',
-    );
-  }
-  // Login values: given explicitly, else from UNDERSTUDY_<REF> in the environment
-  // (env files re-read, so one just added is seen).
-  reloadEnvFiles();
-  const refs = new Set(valueRefsOf(recording.events));
+  const app = recording.appSlug;
+  const refs = valueRefsOf(recording.events);
   // {{variables}}: the flow's defaults, unless this run passes its own.
   const used = varsOf(recording.events);
-  const values = { ...(recording.vars ?? {}), ...valuesFromEnv(refs, recording.appSlug), ...(opts.values ?? {}) };
-  const missingValues = [...refs].filter((r) => !(r in values));
-  // Checked BEFORE a browser opens: a run that reached the password step
-  // without a password would spend a real login attempt — and some apps lock
-  // the account after a few.
-  if (missingValues.length) {
-    throw new MissingValuesError(missingValues.map((r) => ({ placeholder: r, setOneOf: valueEnvNames(r, recording.appSlug) })));
-  }
-
+  const values = { ...(recording.vars ?? {}), ...loginValues(refs, app, opts.values) };
   const { storageState, savedAt: sessionRestoredFrom } = await restoreSession(recording, values);
-  const sessionId = recording.entry?.session;
 
-  const app = recording.appSlug;
   // A person's step needs a browser they can see — unless told otherwise (CI).
   const forPerson = Boolean(opts.onHuman) && recording.events.some((e) => e.action === 'human') && process.env.UNDERSTUDY_HEADLESS !== '1';
   const headed = Boolean(opts.headed) || forPerson;
-  const onStuck = opts.onStuck;
   const timeoutMs = opts.timeoutMs ?? (await timeoutFor(app));
   // Other values than the defaults lead to other pages than the ones the flow
   // was proven on: from the first step they change, there's no page to expect.
   const vars = overridesOf(used, recording.vars, values);
   const replayed = Object.keys(vars).length ? unexpectFrom(recording, Object.keys(vars)) : recording;
-  const result = await replay(replayed, {
-    values,
-    ...(timeoutMs !== undefined ? { timeoutMs } : {}),
-    ...(storageState ? { storageState } : {}),
-    ...(headed ? { headless: false } : {}),
-    ...(opts.onHuman ? { onHuman: opts.onHuman } : {}),
-    ...(opts.endChecks ? { endChecks: true } : {}),
-    ...(onStuck && headed
-      ? {
-          onHandoff: async (r) => {
-            const said = await onStuck({ seq: r.seq, action: r.failed?.action ?? 'step', ...(r.failed?.target ? { target: r.failed.target } : {}), error: r.reason, url: r.url });
-            return said === 'done' ? { action: 'continue' as const } : { action: 'abort' as const, reason: 'declined at the handoff' };
-          },
-        }
-      : {}),
-    ...(opts.useLessons ? { lessonsFor: (ctx) => lessonsFor(app, ctx) } : {}),
-    ...(opts.stopBefore !== undefined ? { stopBefore: opts.stopBefore } : {}),
-  });
+  const result = await replay(replayed, defined({
+    values, timeoutMs, storageState, headless: !headed, onHuman: opts.onHuman, endChecks: opts.endChecks, handlers: await handlersFor(app),
+    onStuck: headed ? opts.onStuck : undefined, stopBefore: opts.stopBefore,
+    // The app's lessons, read once for the whole run.
+    lessonsFor: opts.useLessons ? await lessonMatcher(app) : undefined,
+  }));
 
   // A name with no dot is a variable's; one no step uses is most likely misspelt, and was ignored.
-  const unusedValues = Object.keys(opts.values ?? {}).filter((k) => !k.includes('.') && !used.includes(k) && !refs.has(k));
+  const unusedValues = Object.keys(opts.values ?? {}).filter((k) => !k.includes('.') && !used.includes(k) && !refs.includes(k));
   const out: Executed = {
-    result, missingValues, ...(sessionRestoredFrom ? { sessionRestoredFrom } : {}),
+    result, ...(sessionRestoredFrom ? { sessionRestoredFrom } : {}),
     ...(Object.keys(vars).length ? { vars } : {}), ...(unusedValues.length ? { unusedValues } : {}),
   };
 
   // Step 0 of a late-armed recording carries the fingerprint of where it was
   // armed; landing elsewhere means the session expired.
   const entry = result.steps.find((s) => s.seq === 0);
-  if (recording.entry?.requiresSession && entry?.unexpectedPage) {
-    if (sessionId) await forgetSessionById(app, sessionId);
-    else await forgetSession(app, values);
+  const key = sessionKey(recording, values);
+  if (recording.entry?.requiresSession && entry?.unexpectedPage && key) {
+    await forgetSession(app, key);
     out.staleSession = entry.unexpectedPage;
   }
   if (opts.useLessons) out.lessons = await foldLessons(app, result.steps, recording.events);
@@ -242,7 +215,7 @@ export async function prove(recording: RawRecording, opts: ExecuteOptions = {}):
   else delete cold.entry;
   const first = await execute(cold, opts);
   if (first.result.ok) {
-    await forgetSessionById(recording.appSlug, id);
+    await forgetSession(recording.appSlug, id);
     return { ...first, recording: cold, signIn: 'not needed' };
   }
 
@@ -250,6 +223,6 @@ export async function prove(recording: RawRecording, opts: ExecuteOptions = {}):
   const second = await execute(warm, opts);
   if (second.result.ok) return { ...second, recording: warm, signIn: 'needed' };
   // Broken either way: report the cold attempt, and don't keep a session for a broken flow.
-  await forgetSessionById(recording.appSlug, id);
+  await forgetSession(recording.appSlug, id);
   return { ...first, recording: cold, signIn: 'not needed' };
 }

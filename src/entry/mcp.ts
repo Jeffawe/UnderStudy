@@ -5,8 +5,8 @@
  * calls one. REASONER.md is the contract for using these tools.
  *
  *   understudy_recall          what memory knows about a goal (free, nothing runs)
- *   understudy_run             plan a goal; returns a question, or runs it
- *   understudy_answer          answer a run's question; returns the next one, or runs it
+ *   understudy_run             find the flow for a goal and run it
+ *   understudy_answer          a person did a step the run asked for: carry on
  *   understudy_distill         a saved flow's numbered steps, to name and split
  *   understudy_save_distilled  store that answer (validated; every problem at once)
  *   understudy_remember        store facts, lessons, findings, goals reached by other means
@@ -25,15 +25,16 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { z } from 'zod';
 import { recall } from '../memory/recall.js';
 import { remember } from '../memory/notes.js';
-import { start, answer, runPlan, type PlanState } from '../plan/planner.js';
+import { start, runGoal, type RunState } from '../flows/run-goal.js';
 import { distillRequest, saveDistilled } from '../flows/distill.js';
 import { triage, listFindings } from '../flows/findings.js';
 import { acceptPaths } from '../flows/runs.js';
 import { collections } from '../store/db.js';
 import { startExtensionRecorder, extensionDir, type ExtensionRecorder } from '../adapters/recorder/extension.js';
 import { saveRecording, loadRecording, recordingPath } from '../core/recording-store.js';
-import { editFlow, proveAndSave, proveFlow, slugify, type SaveOutcome } from '../flows/save.js';
-import { extendRecording } from '../flows/extend.js';
+import { checkStep, editFlow, proveAndSave, proveFlow, slugify, type SaveOutcome } from '../flows/save.js';
+import { alignRecording, buildFromParts } from '../flows/parts.js';
+import { partNames } from '../flows/assemble.js';
 import type { RawRecording } from '../core/recording.js';
 import { dropVariant, promoteVariant } from '../flows/variants.js';
 import { startSession, step as sessionStep, look as sessionLook, saveSession, closeSession, closeAllSessions } from '../flows/session.js';
@@ -43,9 +44,10 @@ import { MissingValuesError } from '../flows/execute.js';
 import { parseScript, parseScriptSource } from '../adapters/recorder/script.js';
 import { join } from 'node:path';
 import { setPlaceholders, appPlaceholders } from '../memory/placeholders.js';
-import { setAppTimeout, timeoutFor } from '../store/app-settings.js';
+import { handlersFor, setAppHandlers, setAppTimeout, timeoutFor, type AppHandlers } from '../store/app-settings.js';
 import { calibrate } from '../memory/calibrate.js';
 import { VERSION } from './version.js';
+import { defined } from '../core/defined.js';
 
 /**
  * Sent to the agent when it connects. EVERY session pays for this, used or not,
@@ -83,16 +85,12 @@ const missingValues = (e: MissingValuesError, retry?: Record<string, unknown>) =
     'Or pass a value you fetched yourself in values.',
   ...(retry ? { retry } : {}),
 });
-/** Drop undefined fields: the zod types allow them, the functions here don't. */
-const defined = <T extends object>(o: T) => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined)) as { [K in keyof T]: Exclude<T[K], undefined> };
 
 /**
  * A run that may stop mid-way to ask a person something, browser left open.
- *
- * Planning questions are asked before any browser opens and live on the run
- * document. These can't: the browser is the state. So the run keeps going in
- * this (long-lived) process, and `understudy_answer` reaches it here. If the
- * server restarts, the run is lost — the agent starts it again.
+ * The browser is the state, so the run keeps going in this (long-lived)
+ * process, and `understudy_answer` reaches it here. If the server restarts,
+ * the run is lost — the agent starts it again.
  */
 type LiveEvent =
   | { kind: 'question'; seq: number; question: Record<string, unknown> }
@@ -142,8 +140,8 @@ async function nextFrom(runId: string) {
   return e.result;
 }
 
-/** After planning: run it now, unless it was a dry run or is waiting/blocked. */
-async function continueRun(state: PlanState, opts: { headed?: boolean }) {
+/** The flow is chosen: run it now, unless it was a dry run or is blocked. */
+async function continueRun(state: RunState, opts: { headed?: boolean }) {
   if (state.status !== 'planned' || state.dryRun) return state;
   const runId = state.runId;
   const live = new LiveRun();
@@ -154,7 +152,7 @@ async function continueRun(state: PlanState, opts: { headed?: boolean }) {
       live.push({ kind: 'question', seq, question });
     });
 
-  runPlan(runId, {
+  runGoal(runId, {
     values: valuesByRun.get(runId) ?? {}, ...opts,
     onHuman: async (req, signal) => {
       signal.addEventListener('abort', () => live.withdraw(req.seq));
@@ -177,15 +175,14 @@ async function continueRun(state: PlanState, opts: { headed?: boolean }) {
 }
 
 /** What a finished run tells the agent. */
-function report(state: Extract<PlanState, { status: 'planned' }>, out: Awaited<ReturnType<typeof runPlan>>) {
-  const { executed, recorded, plan, nowProven, commit } = out;
+function report(state: Extract<RunState, { status: 'planned' }>, out: Awaited<ReturnType<typeof runGoal>>) {
+  const { executed, recorded, flow, nowProven, commit } = out;
   const r = executed.result;
   const byPerson = r.steps.filter((s) => s.viaHuman || s.viaHandoff);
   return {
     status: r.ok ? 'passed' : 'failed',
     runId: state.runId,
-    plan,
-    seams: state.seams,
+    flow,
     ...(commit && r.stoppedBefore !== undefined ? { stoppedBefore: `step ${commit.index}, ${commit.reason}: its control was there and ready, and was not pressed — nothing after it ran` } : {}),
     failedSteps: r.steps.filter((s) => !s.ok).map((s) => ({ seq: s.seq, action: s.action, error: s.error, ...(s.saw ? { saw: s.saw } : {}) })),
     ...(byPerson.length ? { doneByAPerson: byPerson.map((s) => ({ seq: s.seq, how: s.viaHuman ? `human step, ${s.viaHuman === 'page' ? 'the page showed it done' : 'they said it was done'}` : 'a failed step they did by hand' })) } : {}),
@@ -199,7 +196,6 @@ function report(state: Extract<PlanState, { status: 'planned' }>, out: Awaited<R
     ...(recorded.pending ? { pathNotAccepted: 'it passed on a changed path, so it isn\'t history yet: ask the user if the change is right, then understudy_findings triage its flow_drift finding as expected (or issue)' } : {}),
     ...(executed.lessons?.fired ? { lessons: executed.lessons } : {}),
     ...(nowProven.length ? { nowProven } : {}),
-    ...(executed.missingValues.length ? { missingValues: executed.missingValues } : {}),
     ...(executed.vars ? { usedValues: executed.vars } : {}),
     ...(executed.unusedValues ? { ignoredValues: `no step uses ${executed.unusedValues.join(', ')} — misspelt? Recall lists the flow's vars` } : {}),
     ...(executed.staleSession ? { staleSession: executed.staleSession } : {}),
@@ -215,37 +211,33 @@ const values = z.record(z.string(), z.string()).optional()
   .describe('{{var}} values, and login values you fetched ({"SECRET.password":"…"}; else from the user\'s settings). Never stored; never ask for one in chat.');
 
 server.registerTool('understudy_recall', {
-  description: 'Call first: what memory knows about a goal — closest flows, notes, a verdict. Free; nothing runs. A known flow comes with its steps and needed login values: run it with understudy_run or drive it yourself, and tell the user which. Unknown: the user records it (understudy_record), or you drive it and save the script (understudy_save).',
+  description: 'Call first: what memory knows about a goal — closest flows, notes, a verdict. Free; nothing runs. Known: its steps and login values; run it (understudy_run) or drive it yourself, and say which. Unknown: build it from flows (understudy_save from), or drive it and save the code.',
   inputSchema: { app: z.string(), goal: z.string(), limit: z.number().int().positive().optional(),
     variant: variant.describe('A branch: its copies of flows.') },
 }, ({ app, goal, limit, variant: v }) => wrap(() => recall(app, goal, { withSteps: true, ...(limit ? { limit } : {}), ...(v ? { variant: v } : {}) })));
 
 server.registerTool('understudy_run', {
-  description: 'Plan a goal and run it headless (visible when a step needs a person). Start with dryRun. Returns a question for understudy_answer, "blocked" with why, or the result.',
+  description: 'Run the flow for a goal, headless (visible when a person must do a step). Start with dryRun. Returns "blocked" with the closest flows, a question for understudy_answer, or the result.',
   inputSchema: {
     app: z.string(), goal: z.string(),
-    subGoals: z.array(z.string()).optional().describe('Skip the decompose question.'),
-    dryRun: z.boolean().optional().describe('Plan only; open no browser.'),
+    flow: z.string().optional().describe('Run this flow; skip matching the goal.'),
+    dryRun: z.boolean().optional().describe('Say which flow; open no browser.'),
     allowPurchases: z.boolean().optional(),
     stopBeforeCommit: z.boolean().optional(),
     variant, baseUrl, values, headed: z.boolean().optional(),
   },
 }, (a) => wrap(async () => {
-  const state = await start({
-    app: a.app, goal: a.goal,
-    ...(a.subGoals ? { subGoals: a.subGoals } : {}),
-    ...(a.dryRun ? { dryRun: true } : {}),
-    ...(a.allowPurchases ? { allowPurchases: true } : {}),
-    ...(a.stopBeforeCommit ? { stopBeforeCommit: true } : {}),
-    ...(a.variant ? { variant: a.variant } : {}), ...(a.baseUrl ? { baseUrl: a.baseUrl } : {}),
-  });
+  const state = await start(defined({
+    app: a.app, goal: a.goal, flow: a.flow, dryRun: a.dryRun, allowPurchases: a.allowPurchases,
+    stopBeforeCommit: a.stopBeforeCommit, variant: a.variant, baseUrl: a.baseUrl,
+  }));
   if (a.values) valuesByRun.set(state.runId, a.values);
   return continueRun(state, a.headed ? { headed: true } : {});
 }));
 
 server.registerTool('understudy_answer', {
-  description: 'Answer a waiting run\'s question, as its "how" says. Returns the next question, or the result.',
-  inputSchema: { runId: z.string(), answer: z.record(z.string(), z.unknown()), values, headed: z.boolean().optional() },
+  description: 'A run is waiting on a person: answer as its question\'s "how" says. Returns the next question, or the result.',
+  inputSchema: { runId: z.string(), answer: z.record(z.string(), z.unknown()) },
 }, (a) => wrap(async () => {
   // A run waiting on a person, browser open: answer it where it is.
   const live = liveRuns.get(a.runId);
@@ -256,8 +248,7 @@ server.registerTool('understudy_answer', {
     waiting?.resolve(said); // none: the page showed it done, and it carried on
     return nextFrom(a.runId);
   }
-  if (a.values) valuesByRun.set(a.runId, a.values);
-  return continueRun(await answer(a.runId, a.answer), a.headed ? { headed: true } : {});
+  throw new Error(`run ${a.runId} isn't waiting on a person (it finished, or the server restarted since — run it again)`);
 }));
 
 server.registerTool('understudy_distill', {
@@ -337,20 +328,20 @@ server.registerTool('understudy_record', {
 
 server.registerTool('understudy_save', {
   description: [
-    'Keep a flow, proven by replaying it: the user\'s latest recording, a recording hash, or a Playwright script of a flow you drove.',
-    'A script is read, not run: literal page actions, locators, expect() and waits; no loops or runtime values.',
-    'Unkept checks come back in droppedAssertions; a call or wait it can\'t replay refuses the save.',
+    'Keep a flow, proven by replaying it: the user\'s latest recording, a recording hash, a Playwright script of a flow you drove, or the flows it is built on (from).',
+    'From a script, page actions become steps; loops, mocks and server calls run as code. Unkept checks come back in droppedAssertions; a wait it can\'t replay refuses the save.',
     'Where only a person can act: human(\'what they do\', { untilText | untilUrl | untilResponse }).',
   ].join(' '),
   inputSchema: {
     app: z.string(), name: z.string().optional().describe('What the flow does, as someone would ask for it. Needed unless flow is given.'),
     flow: z.string().optional().describe('A saved flow to prove where it stands (e.g. one kept with verify false), instead of saving a new one.'),
     add: z.array(z.object({ before: z.number().int(), step: z.record(z.string(), z.unknown()) })).optional()
-      .describe('With flow: steps to add, each before step n: human {value, hints:{untilText|untilUrl|untilResponse}}, wait_response {value:"/api/x", hints:{method,status,field,equals|above}}, assert {role,name,hints:{assert:"checked"}}, wait_url, wait_text.'),
+      .describe('With flow: steps to add before step n: click/assert {role,name}, goto/wait_url/wait_text/human/code {value}, wait_response {value, hints:{method,status,field,equals|above}}.'),
     edit: z.array(z.object({ at: z.union([z.number().int(), z.string()]), set: z.record(z.string(), z.unknown()).optional(), remove: z.boolean().optional() })).optional()
       .describe('With flow: at (index or id) set fields (null clears; name/value may hold {{var}}), or remove.'),
     vars: z.record(z.string(), z.string().nullable()).optional().describe('With flow: {{var}} defaults.'),
-    extends: z.string().optional().describe('A flow this is, plus steps.'),
+    from: z.array(z.union([z.string(), z.record(z.string(), z.unknown())])).optional()
+      .describe('Flows/segments it is built on, in order; steps of its own between (as in add). With script, code or hash: the ones it contains.'),
     hash: z.string().optional(),
     script: z.string().optional().describe('Path to a Playwright script of a flow you drove; read passwords from process.env.'),
     code: z.string().optional().describe('Or the code itself: e.g. the lines Playwright MCP printed for the steps that worked, as they came.'),
@@ -358,19 +349,21 @@ server.registerTool('understudy_save', {
     variant: variant.describe('Save as this branch\'s copy; the main flow is untouched.'),
     promote: z.boolean().optional().describe('With flow and variant: make the variant the main flow (the branch merged).'),
     drop: z.boolean().optional().describe('With flow and variant: delete the copy; the variant uses the main flow again.'),
-    verify: z.boolean().optional().describe('A commit step (a purchase) is replayed only up to, never pressed. false: keep it with no replay, unproven until a run passes.'),
+    verify: z.boolean().optional().describe('false: keep it with no replay, unproven until a run passes.'),
     note: z.string().optional().describe('With verify false: why, e.g. what you checked yourself.'),
   },
 }, (a) => wrap(async () => {
   if (a.flow) {
     if (a.drop && a.promote) throw new Error('drop or promote, not both');
+    // A copy's own name (`check-out@pr-7`) says its variant.
+    const copyOf = a.variant ?? (a.flow.includes('@') ? a.flow.slice(a.flow.indexOf('@') + 1) : undefined);
     if (a.drop) {
-      if (!a.variant) throw new Error('drop needs the variant whose copy to delete');
-      return dropVariant(a.app, a.flow, a.variant);
+      if (!copyOf) throw new Error('drop needs the variant whose copy to delete');
+      return dropVariant(a.app, a.flow, copyOf);
     }
     if (a.promote) {
-      if (!a.variant) throw new Error('promote needs the variant to make the main flow');
-      const p = await promoteVariant(a.app, a.flow, a.variant);
+      if (!copyOf) throw new Error('promote needs the variant to make the main flow');
+      const p = await promoteVariant(a.app, a.flow, copyOf);
       return {
         ...p,
         ...(p.staleSegments.length ? { note: `segments cut from the old main flow still hold its old steps: ${p.staleSegments.join(', ')} — distill '${p.flow}' again (ask the user first)` } : {}),
@@ -383,6 +376,13 @@ server.registerTool('understudy_save', {
   }
   if (!a.name) throw new Error('name is required — what the flow does, as someone would ask for it (or pass flow to prove a saved one)');
   const name = a.name;
+  const slug = a.slug ?? slugify(name);
+  // Built from saved parts, with no recording: put together, then proven like any save.
+  if (a.from && !a.script && !a.code && !a.hash) {
+    const built = await buildFromParts(a.app, a.from, defined({ slug, variant: a.variant, ownStep: checkStep }));
+    await saveRecording(built.recording);
+    return { ...(await saveProven(built.recording, name, 'agent', a, built.parts, built.bridges)), ...(built.unmet.length ? { unmet: built.unmet } : {}) };
+  }
   let rec;
   let madeBy: 'user' | 'agent' = 'user';
   let dropped: string[] = [];
@@ -407,28 +407,36 @@ server.registerTool('understudy_save', {
     if (!hash) throw new Error(`no finished recording for "${a.app}" — start one with understudy_record, pass a hash, or pass script or code`);
     rec = await loadRecording(hash);
   }
-  const hash = rec.hash;
-  // Another flow plus its own steps: lined up against that flow first.
-  const ext = a.extends ? await extendRecording(rec, a.extends, defined({ slug: a.slug ?? slugify(name), variant: a.variant })) : undefined;
-  if (ext) rec = ext.recording;
-  let out;
-  try {
-    out = await proveAndSave(rec, {
-      title: name, madeBy, ...(ext ? { extends: ext.extends } : {}),
-      ...(a.verify === false ? { verify: false, unproven: a.note ? `saved by an agent without a replay: ${a.note}` : 'saved by an agent without a replay' } : {}),
-      ...(a.values ? { values: a.values } : {}), ...(a.intent ? { intent: a.intent } : {}), ...(a.slug ? { slug: a.slug } : {}),
-      ...(a.variant ? { variant: a.variant } : {}),
-    });
-  } catch (e) {
-    // The recording is kept; saving it again by hash needs nothing re-recorded.
-    if (e instanceof MissingValuesError) return { saved: false, ...missingValues(e, { tool: 'understudy_save', hash, name, ...(a.extends ? { extends: a.extends } : {}) }) };
-    throw e;
-  }
-  return savedReport(a.app, rec, out, { madeBy, dropped, ...(a.script || a.code ? {} : { droppedUploads: finished.get(a.app)?.droppedUploads ?? 0 }) });
+  // The whole path, recorded: its parts' steps are found in it first.
+  const strings = (a.from ?? []).filter((p): p is string => typeof p === 'string');
+  if (a.from && strings.length !== a.from.length) throw new Error('with a script, code or hash, from names only the flows it is built on — the steps of its own are already in it');
+  const aligned = a.from ? await alignRecording(rec, strings, defined({ slug, variant: a.variant })) : undefined;
+  if (aligned) rec = aligned.recording;
+  return saveProven(rec, name, madeBy, a, aligned?.parts, [], { dropped, ...(a.script || a.code ? {} : { droppedUploads: finished.get(a.app)?.droppedUploads ?? 0 }) });
 }));
 
+/** Prove a recording by replaying it and keep it as a flow; what the save tells the agent. */
+async function saveProven(
+  rec: RawRecording, name: string, madeBy: 'user' | 'agent',
+  a: { values?: Record<string, string> | undefined; intent?: string | undefined; slug?: string | undefined; variant?: string | undefined; verify?: boolean | undefined; note?: string | undefined; from?: unknown[] | undefined },
+  parts: string[] | undefined, bridges: string[], extra: { dropped?: string[]; droppedUploads?: number } = {},
+) {
+  let out;
+  try {
+    out = await proveAndSave(rec, defined({
+      title: name, madeBy, parts, values: a.values, intent: a.intent, slug: a.slug, variant: a.variant,
+      ...(a.verify === false ? { verify: false, unproven: a.note ? `saved by an agent without a replay: ${a.note}` : 'saved by an agent without a replay' } : {}),
+    }));
+  } catch (e) {
+    // The recording is kept; saving it again by hash needs nothing re-recorded.
+    if (e instanceof MissingValuesError) return { saved: false, ...missingValues(e, { tool: 'understudy_save', hash: rec.hash, name, ...(a.from ? { from: a.from } : {}) }) };
+    throw e;
+  }
+  return { ...savedReport(rec, out, { madeBy, ...extra }), ...(bridges.length ? { bridges } : {}) };
+}
+
 /** What a save tells the agent — for `understudy_save` and a session's save alike. */
-function savedReport(app: string, rec: RawRecording, out: SaveOutcome, extra: { madeBy: 'user' | 'agent'; dropped?: string[]; droppedUploads?: number }) {
+function savedReport(rec: RawRecording, out: SaveOutcome, extra: { madeBy: 'user' | 'agent'; dropped?: string[]; droppedUploads?: number }) {
   const { madeBy, dropped = [] } = extra;
   const hash = rec.hash;
   const r = out.proven?.result;
@@ -447,10 +455,10 @@ function savedReport(app: string, rec: RawRecording, out: SaveOutcome, extra: { 
   if (!out.saved) return { saved: false, ...base, why: 'it did not replay cleanly, so it was not kept. Fix the step, or pass verify: false to keep it unproven.' };
   return {
     saved: true, flow: out.flow.slug, steps: out.flow.steps.length, madeBy, ...base,
-    ...(out.flow.extends ? { extends: out.flow.extends.flow } : {}), ...(out.flow.vars ? { vars: out.flow.vars } : {}),
+    ...(out.flow.parts ? { builtOn: partNames(out.flow.parts) } : {}), ...(out.flow.vars ? { vars: out.flow.vars } : {}),
     ...(out.flow.proven === false ? {
       unproven: out.flow.unprovenBecause,
-      proveIt: `when it should pass: understudy_run with subGoals ["${out.flow.slug}"] — a passing run proves it`,
+      proveIt: `when it should pass: understudy_run with flow "${out.flow.slug}" — a passing run proves it`,
     } : {}),
     ...(out.flow.destructive ? { destructive: out.flow.destructiveBecause } : {}),
     ...provenUpTo(out.flow),
@@ -462,7 +470,7 @@ function savedReport(app: string, rec: RawRecording, out: SaveOutcome, extra: { 
 
 /** understudy_save with `flow`: prove a saved flow — up to its commit, if it has one. Records the run. */
 async function proveSaved(app: string, slug: string, a: { values?: Record<string, string> | undefined; variant?: string | undefined }) {
-  const out = await proveFlow(app, slug, { ...(a.values ? { values: a.values } : {}), ...(a.variant ? { variant: a.variant } : {}) });
+  const out = await proveFlow(app, slug, defined({ values: a.values, variant: a.variant }));
   const r = out.result;
   return {
     flow: out.flow.slug, passed: r.ok, newlyProven: out.newlyProven,
@@ -537,7 +545,7 @@ server.registerTool('understudy_session', {
     case 'look': return sessionLook(need(a.session, 'session'), a.within);
     case 'save': {
       const { recording: rec, out, suggestions } = await saveSession(need(a.session, 'session'), defined({ name: need(a.name, 'name'), keep: a.keep, intent: a.intent, slug: a.slug, variant: a.variant }));
-      return { ...savedReport(rec.appSlug, rec, out, { madeBy: 'agent' }), ...(suggestions ? { suggestions } : {}) };
+      return { ...savedReport(rec, out, { madeBy: 'agent' }), ...(suggestions ? { suggestions } : {}) };
     }
     case 'close': return closeSession(need(a.session, 'session'));
   }
@@ -549,11 +557,15 @@ server.registerTool('understudy_app', {
     app: z.string(),
     placeholders: z.array(z.enum(['email'])).optional().describe('[] turns it off for new flows.'),
     timeoutMs: z.number().int().nullable().optional(),
+    dismiss: z.array(z.object({ role: z.string(), name: z.string() })).nullable().optional(),
+    dialogs: z.enum(['accept', 'dismiss']).nullable().optional(),
   },
-}, ({ app, placeholders, timeoutMs }) => wrap(async () => {
+}, ({ app, placeholders, timeoutMs, dismiss, dialogs }) => wrap(async () => {
   const set = timeoutMs !== undefined ? await setAppTimeout(app, timeoutMs) : undefined;
-  if (placeholders) return { ...(await setPlaceholders(app, placeholders)), ...(set ? { timeoutMs: set.timeoutMs ?? 'default' } : {}) };
-  return { app, placeholders: await appPlaceholders(app), timeoutMs: (await timeoutFor(app)) ?? 'default (10000)' };
+  const handlers = dismiss !== undefined || dialogs !== undefined ? await setAppHandlers(app, defined({ dismiss, dialogs })) : await handlersFor(app);
+  const { app: _a, ...h } = handlers as AppHandlers & { app?: string };
+  if (placeholders) return { ...(await setPlaceholders(app, placeholders)), ...(set ? { timeoutMs: set.timeoutMs ?? 'default' } : {}), ...h };
+  return { app, placeholders: await appPlaceholders(app), timeoutMs: (await timeoutFor(app)) ?? 'default (10000)', ...h };
 }));
 
 server.registerTool('understudy_calibrate', {

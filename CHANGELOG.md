@@ -4,6 +4,73 @@ What changed in each release of `@jeffawe/understudy`. Newest first.
 
 ## Unreleased
 
+**Upgrade every machine that shares a database.** The first time this version
+opens one, flows that extended another become flows built on it, and each
+variant's copy gets its own name; older versions don't read either.
+
+### Changed
+- **A flow can be built from others, at any depth.** `understudy_save { name,
+  from: ["log-in", "add-a-mug", {step}, "check-out"] }` (or `understudy build
+  <app> "<name>" <part>…`) puts saved flows and segments together in order,
+  with steps of its own between them, and proves the whole by replaying it.
+  Where one part doesn't start where the last ended, the page map's way across
+  is added, or the save says where each side is. It stores its parts by name,
+  not copies of their steps: a fix to a part runs in every flow built from it
+  at once, and those flows (and flows built on them) are marked unproven
+  until a run passes. On a branch, each part's copy for that branch is used
+  where one exists. This replaces `extends` (one flow, one level): a script,
+  code or hash with `from` (`--from` on the CLI) is a recording that holds
+  those flows whole, with its own steps between them; a step inside one is
+  refused (distill that flow finer first). A flow that extended another is
+  converted when first opened, unless its own steps sat inside that flow:
+  then it keeps its steps, and says it no longer follows the flow.
+- **Distilling makes a flow into its segments.** Each segment holds its steps
+  and the flow is the list of them (steps no segment covers stay between),
+  so a segment is fixed in one place and can be edited like any flow.
+  Segments may no longer overlap. A segment name another recording already
+  gave: the same steps share one segment; a close change (same start and end
+  page, a few steps different) replaces it, lists what changed, and the flows
+  using it must be proven again; the same steps typing other values, or a
+  different piece of the app, are refused, saying why. A recording distilled
+  before this is made into its segments when first opened, where they still
+  match it and don't overlap.
+- **`run` runs one flow.** A goal runs the flow recall calls known, or the
+  `flow` you name; one no flow clearly does is blocked, with the closest flows.
+  The planner is gone: no decompose, seam or state questions, no `--sub-goal`,
+  no `understudy answer` on the CLI. `understudy_answer` only carries on a run
+  waiting on a person. A goal no flow does is a flow to build from parts.
+  `understudy run` on the CLI is the same run as `understudy_run`: the same
+  checks, a recorded run, and the same answer when it can't run.
+- **A variant's copy is a flow of its own**, named `<flow>@<variant>` and
+  saying which flow it copies (`variantOf`). It has its own history, and can
+  be run, edited or exported by that name. `variant` on a call still picks a
+  branch's copies where they exist.
+- `add` takes a click (`role`, `name`), a `goto` or `code`, as well as waits,
+  checks and a person's steps.
+
+### Added
+- **Code steps** (`action: "code"`): Playwright code, run as written with
+  `page`, `context`, `request` and `expect` — a mocked response, a call to the
+  server that sets data up, a dialog to accept, a loop or a branch. One step
+  to drift and distilling, whatever it does. Replays run at the app's own
+  address, so `request.post('/api/…')` and `page.goto('/x')` work.
+- **What an app clicks away, and does with dialogs**: `understudy_app {
+  dismiss: [{role, name}], dialogs: "accept" | "dismiss" }` (`understudy app
+  <app> --dismiss button="Accept cookies" --dialogs accept`). A cookie banner
+  or popup is clicked away wherever it shows, in every flow of the app, and
+  an exported test does the same (`addLocatorHandler`, `page.on('dialog')`).
+
+### Fixed (importing a script)
+- **A script read as something else was saved without a word.** A loop's
+  body was read once (and a name from the loop became `""`), an `if` was
+  always taken, and `request.*`, `page.on(…)`, `goBack()` and `reload()`
+  vanished. Each is now a code step, kept whole; one that reads a variable
+  from outside it (other than a literal `const`) refuses the save, naming it.
+  `hover()`, `page.route()` and `page.evaluate()` are code steps too, rather
+  than refusing the save.
+- **A file with two tests was merged into one flow**, second test first. It
+  is refused, naming them: one file, one test.
+
 ### Fixed
 - **On SQL databases, an ObjectId stayed an ObjectId** only when Understudy made
   it: a document inserted with its own `_id`, or an id set by an update, came
@@ -45,28 +112,44 @@ What changed in each release of `@jeffawe/understudy`. Newest first.
   `code`), so it installs into `~/.understudy/drivers` the first time one is
   read (needs the network, a few seconds, once; `UNDERSTUDY_NO_INSTALL=1`
   stops it). Together with MongoDB, a default install is 49 MB, not 78.
-- **Seams can take a few clicks.** When no single link joins two flows, the
-  planner chains up to 4 links from the page map, but only links a run has
-  walked; until now it looked one click away. The planner's state and seam
-  questions now go through one `Graph` (`src/plan/graph.ts`).
+- **A bridge between two parts can be a few clicks.** When no single link
+  joins one part to the next, building from parts chains up to 4 links from
+  the page map, but only links a run has walked. The graph answers it
+  (`src/plan/graph.ts`), and the states parts need (below).
 - **Page links say how they're known.** A run's links are saved as walked
-  (`source: "run"`), an agent's seam answer as `source: "agent"`; older links
-  have neither. An agent's answer still bridges its own seam, and becomes part
-  of longer routes once a run walks it.
+  (`source: "run"`); older links have none. Only walked links are chained
+  into longer bridges.
 - An unproven flow needs a clearly better match (0.05) to rank above a proven
   one in recall, not just a tie.
 - A session's `select` step says what it picked (`selected`).
 - A `wait_url` step waits at least 30 s unless it says otherwise; it ends as
   soon as the address matches.
+- **Faster on every database.** Setting up collections and indexes happens
+  once per process, not on every save, edit and remember (on MongoDB that was
+  about a dozen round trips each time). On SQL databases a lookup by a
+  unique key (an app, a flow, a page, a finding) reads one row instead of
+  every row of the app, and a run writes its pages in one transaction. A run
+  reads the app's lessons once, not before every step; recall reads its best
+  flow once.
+- **`pixelmatch` is gone**, and `pngjs` is no longer installed with
+  Understudy. Visual checkpoints were never switched on by anything: a
+  script's `toHaveScreenshot()` / `checkpoint()` still becomes a step that
+  lets the page settle there, and no picture is compared.
+- A session step that needs a login value nobody set now answers like a run
+  does (`missingLoginValues`: which line goes in which file), and a session
+  started along a flow refuses a commit a fact names the same way a run does.
+- About 900 lines of code nothing reached are removed (replay's model
+  questions, retries, preludes and visual verdicts from the old design).
 
 ### Added
-- **A Relate graph engine** (`src/plan/relate.ts`): the same planning
-  questions in Cypher, over an in-memory graph of the app's flows, states and
-  pages, using the embedded Relate database (`@relate/relate`, an optional
-  dependency). `UNDERSTUDY_GRAPH=relate|plain` picks the engine (relate by
-  default on the `relate` branch); if Relate can't load, planning says so and
-  uses the plain one.
-- **`understudy graph <app>`** writes an app's planning graph to a Relate file
+- **A Relate graph engine** (`src/plan/relate.ts`): the graph questions about
+  how flows connect — routes through the page map, the states parts need,
+  what memory lacks — in Cypher, over an in-memory graph of the app's flows,
+  states and pages, using the embedded Relate database (`@relate/relate`, an
+  optional dependency). `UNDERSTUDY_GRAPH=relate|plain` picks the engine
+  (relate by default on the `relate` branch); if Relate can't load, it says
+  so and uses the plain one.
+- **`understudy graph <app>`** writes an app's graph to a Relate file
   (`--out <file.rl>`) to open and query, and lists what memory is missing:
   states nothing establishes, states nothing needs, flows with no recorded page.
 - **Relate as a store**: `UNDERSTUDY_DB=relate:<file.rl>` keeps memory as a
@@ -81,6 +164,10 @@ What changed in each release of `@jeffawe/understudy`. Newest first.
   what memory lacks around the flow it found, in `gaps`, and says so in `why`
   when the flow needs a state no flow establishes. `understudy doctor` says
   which graph engine answers, and each app's gaps.
+- **Building from parts names the states it can't make true.** A part that
+  needs a state no earlier part establishes is listed in `unmet` (the CLI's
+  `build` prints it): the run must find it already so. `understudy build`
+  takes `--no-verify` to save without the proving replay.
 
 ## 0.7.0 — 2026-12-02
 

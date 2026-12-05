@@ -10,8 +10,8 @@
  *   app   its app, for most lookups      uniq  a hash of its unique key (null if none)
  *
  * The document keeps exactly the shape MongoDB stores (store/types.ts); ids and
- * dates travel as EJSON (`{"$oid": …}`, `{"$date": …}`). Queries narrow by id or
- * app in SQL, then match exactly in store/query.ts — an app holds hundreds of
+ * dates travel as EJSON (`{"$oid": …}`, `{"$date": …}`). Queries narrow by id,
+ * unique key or app in SQL, then match exactly in store/query.ts — an app holds hundreds of
  * documents, not millions. Vector search is cosine similarity over one app's
  * flows or notes, the same in every database.
  *
@@ -80,19 +80,41 @@ export function openSql(driver: SqlDriver, prefix: string): Adapter {
   function collection<T extends Document>(name: string): Collection<T> {
     const keys = SCHEMA.unique[name] ?? [];
     const keyOf = (d: Doc) => (keys.length ? JSON.stringify(keys.map((k) => k.map((f) => d[f] ?? null))) : null);
-    const uniq = (d: Doc) => { const k = keyOf(d); return k && createHash('sha256').update(k).digest('hex'); };
+    const hash = (k: string) => createHash('sha256').update(k).digest('hex');
+    const uniq = (d: Doc) => { const k = keyOf(d); return k && hash(k); };
+    /**
+     * The `uniq` of the one document a filter can match, when it gives every
+     * field of the unique key a plain value — `{app, sig}`, a flow by
+     * `{app, slug, variant: {$exists: false}}` — so it is read by its index
+     * instead of loading the whole app. Undefined when it doesn't.
+     */
+    const pinned = (filter: Document): string | undefined => {
+      if (keys.length !== 1) return undefined;
+      const plain: Doc = {};
+      for (const f of keys[0]!) {
+        const v = filter[f];
+        const absent = v === null || (typeof v === 'object' && v !== null && Object.keys(v).length === 1 && (v as Doc).$exists === false);
+        if (absent) plain[f] = null;
+        else if (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') plain[f] = v;
+        else return undefined;
+      }
+      return uniq(plain) ?? undefined;
+    };
 
-    /** The documents a filter could match: narrowed by id or app in SQL, then matched exactly. `lock` holds them for a write. */
+    /** The documents a filter could match: narrowed by id, unique key or app in SQL, then matched exactly. `lock` holds them for a write. */
     async function load(sql: Sql, filter: Document, lock = false): Promise<Doc[]> {
       const t = await table(name);
       const from = `SELECT doc FROM ${t}${lock && driver.lock.hint ? ` ${driver.lock.hint}` : ''}`;
       const end = lock && driver.lock.suffix ? ` ${driver.lock.suffix}` : '';
       const id = filter._id;
+      const key = pinned(filter);
       const rows = id instanceof ObjectId || typeof id === 'string'
         ? await sql.query(`${from} WHERE id = ?${end}`, [idKey(id)])
-        : typeof filter.app === 'string' && filter.app
-          ? await sql.query(`${from} WHERE app = ?${end}`, [filter.app])
-          : await sql.query(`${from}${end}`);
+        : key
+          ? await sql.query(`${from} WHERE uniq = ?${end}`, [key])
+          : typeof filter.app === 'string' && filter.app
+            ? await sql.query(`${from} WHERE app = ?${end}`, [filter.app])
+            : await sql.query(`${from}${end}`);
       return rows.map((r) => fromJson(String(r.doc))).filter((d) => matches(d, filter));
     }
 

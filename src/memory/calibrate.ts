@@ -33,6 +33,7 @@ import { MAIN } from '../flows/variants.js';
 import type { CalibrationGoals, Cutoffs, FittedCutoffs } from '../store/types.js';
 import { collections } from '../store/db.js';
 import { embed, embedderConfig } from '../store/embed.js';
+import { similarity } from '../store/query.js';
 import { cutoffsFor, isKnown, type CutoffSource } from './recall.js';
 
 /** Fewer than this many of either kind, and the fit isn't saved: too easy to fit by luck. */
@@ -132,13 +133,8 @@ export function fit(samples: Sample[]): Fit {
   return out;
 }
 
-const cosine = (a: number[], b: number[]) => {
-  let dot = 0, na = 0, nb = 0;
-  for (let i = 0; i < a.length; i++) { dot += a[i]! * b[i]!; na += a[i]! * a[i]!; nb += b[i]! * b[i]!; }
-  return dot / (Math.sqrt(na * nb) || 1);
-};
 /** What $vectorSearch reports for cosine similarity. */
-const searchScore = (a: number[], b: number[]) => (1 + cosine(a, b)) / 2;
+const searchScore = similarity;
 
 export interface CalibrateInput {
   /** More goals to fit on, added to the ones already kept for the app. */
@@ -201,11 +197,9 @@ export async function calibrate(app: string, input: CalibrateInput = {}): Promis
 
   // Free known goals: what runs were asked for, bound to a flow, and passed.
   const fromRuns = new Map<string, string>();
-  const runs = await c.runs.find({ app, mode: 'run', status: 'passed' }, { projection: { goal: 1, plan: 1, planning: 1 } }).toArray();
+  const runs = await c.runs.find({ app, mode: 'run', status: 'passed' }, { projection: { goal: 1, plan: 1 } }).toArray();
   for (const r of runs) {
-    const pairs: [string, string | undefined][] = r.planning?.subGoals && r.planning.bound?.length === r.planning.subGoals.length
-      ? r.planning.subGoals.map((g, i) => [g, r.planning!.bound![i]])
-      : r.plan.length === 1 ? [[r.goal, r.plan[0]]] : [];
+    const pairs: [string, string | undefined][] = r.plan.length === 1 ? [[r.goal, r.plan[0]]] : [];
     for (const [g, flow] of pairs) {
       if (flow && slugs.has(flow) && !names.has(norm(g)) && !known.has(norm(g)) && !unknown.has(norm(g))) fromRuns.set(norm(g), JSON.stringify([g, flow]));
     }

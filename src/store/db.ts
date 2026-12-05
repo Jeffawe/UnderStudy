@@ -115,6 +115,7 @@ export function connect(): Promise<Adapter> {
 export async function close(): Promise<void> {
   const was = open;
   open = undefined;
+  schema = undefined;
   await (await was?.catch(() => undefined))?.close();
 }
 
@@ -128,11 +129,6 @@ export async function flushStore(opts: { force?: boolean; reload?: boolean } = {
   if (c.kind === 'relate' && (opts.force || opts.reload)) return (await import('./relatedb.js')).maintain(c.target, c.name, opts);
   const d = await connect();
   return d.flush ? d.flush() : `nothing to flush: ${KINDS[c.kind].label} writes as it goes`;
-}
-
-/** Where the memory is, for messages — never credentials. */
-export async function describeDb(): Promise<string> {
-  return (await connect()).describe;
 }
 
 /** Typed handles to the collections. */
@@ -175,21 +171,40 @@ export async function checkEmbedder(): Promise<number> {
   return cfg.dims;
 }
 
-/**
- * Create anything missing. Safe to call on every start: what exists is left
- * alone, and a vector index whose length no longer matches the model is
- * updated in place.
- */
-export async function ensureSchema(): Promise<void> {
-  const d = await connect();
-  const dims = await checkEmbedder();
-  await d.ensureSchema(dims);
+/** The schema this process has made sure of, and for which model. */
+let schema: { model: string; done: Promise<void> } | undefined;
 
-  // Flows saved before steps had ids get them, once — an edit or an extending flow names steps by id.
-  const { flows } = await collections();
-  for await (const f of flows.find({ 'steps.0': { $exists: true }, 'steps.id': { $exists: false } }, { projection: { steps: 1 } })) {
-    await flows.updateOne({ _id: f._id }, { $set: { steps: withIds(f.steps) } });
+/**
+ * Create anything missing, and refuse a model other than the one the database
+ * was embedded with. Done once per process (and again if the model setting
+ * changes): on MongoDB it is a dozen round trips. What exists is left alone,
+ * and a vector index whose length no longer matches the model is updated in
+ * place. `again`: after something changed the schema (reembed).
+ */
+export async function ensureSchema(again = false): Promise<void> {
+  const cfg = embedderConfig();
+  const model = cfg ? `${cfg.model}/${cfg.dims}` : '';
+  if (again || schema?.model !== model) {
+    const done = (async () => {
+      const d = await connect();
+      await d.ensureSchema(await checkEmbedder());
+      // Flows saved before steps had ids get them, once — an edit or an extending flow names steps by id.
+      const { flows } = await collections();
+      for await (const f of flows.find({ 'steps.0': { $exists: true }, 'steps.id': { $exists: false } }, { projection: { steps: 1 } })) {
+        await flows.updateOne({ _id: f._id }, { $set: { steps: withIds(f.steps) } });
+      }
+      // A variant's copy saved when it shared its flow's name gets its own.
+      await (await import('../flows/variants.js')).nameOldCopies();
+      // A flow that extended one other is now built on it, as its one part.
+      await (await import('../flows/parts.js')).convertExtends();
+      // A recording distilled when segments were copies is made into its segments.
+      await (await import('../flows/distill.js')).distilledToParts();
+    })();
+    schema = { model, done };
+    // A failure is tried again next time, not remembered.
+    done.catch(() => { if (schema?.done === done) schema = undefined; });
   }
+  return schema!.done;
 }
 
 export async function vectorIndexStates(): Promise<VectorIndexState[]> {
@@ -222,5 +237,6 @@ export async function vectorSearch<T extends Document>(
 
 /** Delete everything stored. Tests use it. */
 export async function dropAll(): Promise<void> {
+  schema = undefined;
   await (await connect()).dropAll();
 }

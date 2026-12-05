@@ -239,18 +239,20 @@ export function sortBy<T extends Doc>(docs: T[], by: Record<string, 1 | -1> | un
   });
 }
 
-/** Rank documents by cosine similarity to `vector`, scored as MongoDB scores it: (1 + cosine) / 2. */
+/** How alike two vectors are, scored as MongoDB's vector search scores it: (1 + cosine) / 2, from 0 to 1. */
+export function similarity(a: number[], b: number[]): number {
+  let dot = 0, na = 0, nb = 0;
+  for (let i = 0; i < a.length; i++) { dot += a[i]! * b[i]!; na += a[i]! * a[i]!; nb += b[i]! * b[i]!; }
+  return (1 + dot / (Math.sqrt(na * nb) || 1)) / 2;
+}
+
+/** Rank documents by `similarity` to `vector`. */
 export function nearest<T extends Doc>(docs: T[], vector: number[], limit: number): (T & { score: number })[] {
-  const norm = Math.hypot(...vector);
   return docs
     .filter((d) => Array.isArray(d.embedding) && (d.embedding as number[]).length === vector.length)
     .map((d) => {
-      const e = d.embedding as number[];
-      let dot = 0;
-      for (let i = 0; i < e.length; i++) dot += e[i]! * vector[i]!;
-      const cos = dot / ((Math.hypot(...e) * norm) || 1);
-      const { embedding: _drop, ...rest } = d;
-      return { ...(rest as T), score: (1 + cos) / 2 };
+      const { embedding, ...rest } = d;
+      return { ...(rest as T), score: similarity(embedding as number[], vector) };
     })
     .sort((a, b) => b.score - a.score)
     .slice(0, limit);

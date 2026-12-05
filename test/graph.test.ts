@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { gapsOf, plainGraph, type Graph, type GraphData } from '../src/plan/graph.js';
 import { relateGraph } from '../src/plan/relate.js';
-import { resolveSeam } from '../src/plan/seams.js';
+import { findBridge } from '../src/flows/bridge.js';
 import { mergeLinks } from '../src/memory/pages.js';
 import type { Flow } from '../src/store/types.js';
 
@@ -99,18 +99,18 @@ test('gapsOf: only what affects one flow', () => {
   assert.deepEqual(gapsOf(gaps, 'log-in'), { unmadeStates: [], unusedStates: [], flowsWithoutPages: [] });
 });
 
-// --- seams: what a route becomes -------------------------------------------------
+// --- bridges: what a route becomes -----------------------------------------------
 
 const full = (slug: string, more: Partial<Flow>): Flow => ({
   app: 'gym', slug, title: slug, intent: slug, kind: 'recording', preconditions: [], outcome: '', destructive: false, corrections: [],
   recording: 'r', startUrl: 'https://gym.test/login', requiresSession: false, steps: [], searchText: slug, createdAt: new Date(), updatedAt: new Date(), ...more,
 });
 
-test('seam: a route of walked links becomes one click per page, each on its own page', async () => {
+test('bridge: a route of walked links becomes one click per page, each on its own page', async () => {
   const from = full('log-in', { endState: '/dashboard#1', steps: [{ action: 'click', role: 'button', name: 'Sign in', url: 'https://gym.test/login' }] });
   const to = full('book-class', { startState: '/schedule#1', steps: [{ action: 'click', role: 'button', name: 'Yoga', url: 'https://gym.test/schedule' }] });
-  const seam = await resolveSeam('gym', from, to, plainGraph(gym));
-  assert.ok(seam.resolved);
+  const seam = await findBridge('gym', from, to, plainGraph(gym));
+  assert.ok(seam.found);
   assert.deepEqual(seam.steps.map((s) => [s.action, s.name, s.url]), [
     ['click', 'Classes', 'https://gym.test/login'],
     ['click', 'Schedule', 'https://gym.test/classes'],
@@ -118,11 +118,11 @@ test('seam: a route of walked links becomes one click per page, each on its own 
   assert.match(seam.how, /"Classes" → "Schedule" leads from \/dashboard to \/schedule, each click walked by a run/);
 });
 
-test('seam: a one-click route keeps the old wording', async () => {
+test('bridge: a one-click route names its one link', async () => {
   const from = full('buy-bundle', { endState: '/shop#1', steps: [{ action: 'click', role: 'button', name: 'Pay', url: 'https://gym.test/shop' }] });
   const to = full('book-class', { startState: '/schedule#1', steps: [{ action: 'click', role: 'button', name: 'Yoga', url: 'https://gym.test/schedule' }] });
-  const seam = await resolveSeam('gym', from, to, plainGraph(gym));
-  assert.ok(seam.resolved);
+  const seam = await findBridge('gym', from, to, plainGraph(gym));
+  assert.ok(seam.found);
   assert.equal(seam.how, 'the page map: "Book now" leads from /shop to /schedule');
 });
 
