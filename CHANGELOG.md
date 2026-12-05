@@ -2,6 +2,25 @@
 
 What changed in each release of `@jeffawe/understudy`. Newest first.
 
+## Unreleased
+
+### Added
+- **Code for the exported test only** (`hints: { emitOnly: true }` on a code
+  step). `emit` writes it where it stands; a run skips it. For what only the
+  test file can supply: narration for a video (`await say('…')`), an
+  annotation, a helper. A run never meets the names it uses, so nothing needs
+  a stand-in. `edit` and `understudy_save` check it like the rest of a step.
+- **A visible cursor in headed runs.** Playwright never moves the real mouse,
+  so a `--headed` run showed the page changing with nothing pointing at what
+  was clicked. A headed browser now draws a dot that follows the mouse and a
+  ring that pulses on each click. It sits outside `<body>`, hidden from the
+  aria tree, and works under a strict Content-Security-Policy. The recorder,
+  where a person drives, doesn't draw it.
+
+### Fixed
+- `emit` no longer warns "has no usable locator" for each code step: it has no
+  locator to find, and is written as it stands.
+
 ## 0.8.1 — 2026-12-05
 
 ### Fixed

@@ -94,3 +94,51 @@ test('emit writes code as it is; a code step is checked before it is added', () 
   assert.match(checkStep({ action: 'code', value: 'await page.reload(' }, 'add[0].step', 'u').problems.join(), /doesn't parse as code/);
   assert.match(checkStep({ action: 'code' }, 'add[0].step', 'u').problems.join(), /value is required: the code/);
 });
+
+test('emit-only code: emit writes it with no warning, a run skips it, and it is not an action a response wait counts from', { timeout: 60_000 }, async () => {
+  const now = new Date();
+  const own = { url: 'https://shop.test/', resolution: 'script-literal' };
+  const flow = {
+    app: 'shop', slug: 'f', title: 'F', intent: 'f', kind: 'recording', preconditions: [], outcome: '', destructive: false,
+    recording: 'x', startUrl: 'https://shop.test/', requiresSession: false, searchText: '', createdAt: now, updatedAt: now,
+    steps: [
+      { action: 'goto', value: 'https://shop.test/', ...own },
+      { action: 'code', value: "await say('Open the shop.');", hints: { emitOnly: true }, ...own },
+      { action: 'click', role: 'link', name: 'Shop', ...own },
+      { action: 'code', value: "await say('Now the cart.');", hints: { emitOnly: true }, ...own },
+      { action: 'wait_response', value: 'https://shop.test/api/cart', hints: { method: 'GET', status: 200, fromActionsBack: 1 }, ...own },
+    ],
+  } as unknown as Flow;
+  const out = emitFlow(flow, 'playwright-ts');
+  assert.deepEqual(out.warnings, [], 'a code step has no locator to warn about');
+  const lines = out.code.split('\n').map((l) => l.trim());
+  const at = (s: string) => lines.findIndex((l) => l.startsWith(s));
+  assert.ok(at("await say('Open the shop.');") === at('await page.goto') + 1, 'in its place in the flow');
+  assert.ok(at('const response') < at("await page.getByRole('link', { name: 'Shop' }).click()") && at('const response') > at("await say('Open the shop.');"), 'the wait is set up before the click it answers, not before the narration');
+
+  // Checked before it is added: only code takes it, and only as true.
+  assert.ok(checkStep({ action: 'code', value: "await say('x');", hints: { emitOnly: true } }, 'add[0].step', 'u').step);
+  assert.match(checkStep({ action: 'code', value: "await say('x');", hints: { emitOnly: 'yes' } }, 'add[0].step', 'u').problems.join(), /emitOnly must be true/);
+  assert.match(checkStep({ action: 'click', role: 'link', name: 'Cart', hints: { emitOnly: true } }, 'add[0].step', 'u').problems.join(), /hints can't have emitOnly/);
+
+  // A run: the same code, which names something only the exported test has, fails — unless it is marked.
+  const server = createServer((_req, res) => res.writeHead(200, { 'content-type': 'text/html' }).end('<!doctype html><title>t</title><h1>Shop</h1>'));
+  await new Promise<void>((r) => server.listen(0, r));
+  const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  try {
+    const ev = (seq: number, e: Partial<Step>) => ({ seq, ts: seq, url: `${base}/`, resolution: 'script-literal', ...e }) as never;
+    const recording = (hints?: Record<string, unknown>) => buildRecording({ source: 'script', origin: 'test', appSlug: 'shop', startUrl: `${base}/` }, [
+      ev(0, { action: 'goto', value: `${base}/` }),
+      ev(1, { action: 'code', value: "await say('Open the shop.');", ...(hints ? { hints } : {}) }),
+      ev(2, { action: 'assert', role: 'heading', name: 'Shop', hints: { assert: 'visible' } as never }),
+    ]);
+    const skipped = await replay(recording({ emitOnly: true }), { timeoutMs: 3000 });
+    assert.equal(skipped.ok, true, JSON.stringify(skipped.steps.filter((s) => !s.ok)));
+    assert.equal(skipped.steps.length, 3, 'it is still a step of the flow');
+    const run = await replay(recording(), { timeoutMs: 3000 });
+    assert.equal(run.ok, false, 'unmarked, it runs, and `say` is not defined in a run');
+    assert.match(run.steps[1]!.error!, /say is not defined/);
+  } finally {
+    server.close();
+  }
+});

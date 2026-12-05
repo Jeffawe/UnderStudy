@@ -769,6 +769,10 @@ export class Stepper {
     try { event = bindStep(template, values); } catch (e) {
       return { seq: template.seq, action: template.action, ok: false, durationMs: 0, error: (e as Error).message };
     }
+    // Code that belongs to the exported test only — narration, an annotation, a helper
+    // the test file supplies: emit writes it, a run has nothing to do for it. Before any
+    // bookkeeping, so it is not an action, a page change or a step in the drift path.
+    if (event.action === 'code' && event.hints?.emitOnly === true) return { seq: event.seq, action: event.action, ok: true, durationMs: 0 };
     // A step may say it needs longer than the rest (`hints.timeoutMs`): the
     // login that takes 15 s to become usable, without slowing every other step.
     const own = event.hints?.timeoutMs;

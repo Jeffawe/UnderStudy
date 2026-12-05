@@ -298,6 +298,32 @@ test('see the cart', async ({ page }) => {
   }
 });
 
+test('code only the exported test needs is added over MCP, proven, and run', { timeout: 120_000 }, async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'understudy-agent-emitonly-'));
+  try {
+    const { writeFile } = await import('node:fs/promises');
+    const script = join(dir, 'home.spec.ts');
+    await writeFile(script, `import { test } from '@playwright/test';
+test('open the shop', async ({ page }) => {
+  await page.goto('${shop.url}');
+  await page.getByRole('textbox', { name: 'Username' }).fill('demo');
+});`);
+    const save = async (args: Record<string, unknown>) => JSON.parse(text(await client.callTool({ name: 'understudy_save', arguments: { app: 'shop', ...args } })));
+    const saved = await save({ name: 'Open the shop', script });
+    assert.equal(saved.saved, true, JSON.stringify(saved));
+    // Narration for a video: code the exported test supplies `say` for. A run has no `say`, so it must skip it.
+    const added = await save({ flow: saved.flow, add: [{ before: 1, step: { action: 'code', value: "await say('Here is the shop.');", hints: { emitOnly: true } } }] });
+    assert.equal(added.passed, true, JSON.stringify(added));
+    const unmarked = await client.callTool({ name: 'understudy_save', arguments: { app: 'shop', flow: saved.flow, add: [{ before: 1, step: { action: 'code', value: "await say('x');", hints: { emitOnly: 'yes' } } }] } });
+    assert.equal(unmarked.isError, true, 'emitOnly is checked like the rest of a step');
+    assert.match(text(unmarked), /emitOnly must be true/);
+    const ran = JSON.parse(text(await client.callTool({ name: 'understudy_run', arguments: { app: 'shop', goal: 'open the shop', flow: saved.flow } })));
+    assert.equal(ran.status, 'passed', JSON.stringify(ran));
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test('a step only a person can do: saved from human(), the run asks mid-way, and finishes once they say it is done', { timeout: 120_000 }, async () => {
   const dir = await mkdtemp(join(tmpdir(), 'understudy-agent-human-'));
   shop.set({ approved: false });

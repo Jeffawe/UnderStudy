@@ -432,7 +432,8 @@ const ADDABLE: Record<string, readonly string[]> = {
   click: ['nth', 'timeoutMs'],
   goto: [],
   // Playwright code, run with page, context and request: a mock, an API call, a dialog to accept.
-  code: [],
+  // emitOnly: the code is for the exported test (narration, a helper the test file supplies); a run skips it.
+  code: ['emitOnly'],
   human: ['untilText', 'untilUrl', 'untilResponse'],
   // A check of what the page shows — how a flow should end. Addressed by
   // role + name, which is a look, not a click.
@@ -473,6 +474,8 @@ export function checkStep(raw: Record<string, unknown>, at: string, url: string)
   if (ms !== undefined && (!Number.isInteger(ms) || (ms as number) < min || (ms as number) > max)) {
     problems.push(`${at}.hints.timeoutMs must be a whole number of ms from ${min} to ${max}`);
   }
+  const emitOnly = (hints as { emitOnly?: unknown } | undefined)?.emitOnly;
+  if (emitOnly !== undefined && emitOnly !== true) problems.push(`${at}.hints.emitOnly must be true`);
   problems.push(...nthProblem((hints as { nth?: unknown } | undefined)?.nth, `${at}.hints.nth`));
   const needsValue = action !== 'click' && (!isAssert || kind === 'text' || kind === 'contains');
   if (needsValue && (typeof value !== 'string' || !value.trim())) {

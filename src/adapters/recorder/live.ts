@@ -217,7 +217,7 @@ export async function recordLive(opts: LiveRecordOptions): Promise<RawRecording>
     origin = drive ? 'driven' : 'headed-browser',
   } = opts;
 
-  const lease = await openLease({ headless, ...(storageState ? { storageState } : {}) });
+  const lease = await openLease({ headless, cursor: false, ...(storageState ? { storageState } : {}) });
   const { browser, context } = lease;
 
   const events: RawEvent[] = [];
