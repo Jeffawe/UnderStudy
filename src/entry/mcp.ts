@@ -336,7 +336,7 @@ server.registerTool('understudy_save', {
     app: z.string(), name: z.string().optional().describe('What it does, as someone would ask for it.'),
     flow: z.string().optional().describe('A saved flow, to prove or change.'),
     add: z.array(z.object({ before: z.number().int(), step: z.record(z.string(), z.unknown()) })).optional()
-      .describe('Steps to add before step n: click/assert {role,name}; goto/wait_url/wait_text/human/code {value}; wait_response {value, hints}.'),
+      .describe('Steps to add before step n: click/assert {role,name}; goto/wait_url/wait_text/human/code {value}; wait_response {value, hints}. Code for the exported test only (narration, a helper): hints {emitOnly:true}, a run skips it.'),
     edit: z.array(z.object({ at: z.union([z.number().int(), z.string()]), set: z.record(z.string(), z.unknown()).optional(), remove: z.boolean().optional() })).optional()
       .describe('at (index or id): set fields (null clears; may hold {{var}}), or remove.'),
     vars: z.record(z.string(), z.string().nullable()).optional().describe('{{var}} defaults.'),

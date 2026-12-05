@@ -186,7 +186,7 @@ export function emitFlow(flow: Flow, framework: Framework = 'playwright-ts'): Em
   for (const [i, s] of flow.steps.entries()) {
     if (s.action === 'snapshot') continue;
     const startsAt = lines.length;
-    const pageLevel = ['goto', 'wait_url', 'wait_text', 'wait_response', 'human'].includes(s.action) || (s.action === 'assert' && s.hints?.assert === 'title');
+    const pageLevel = ['goto', 'wait_url', 'wait_text', 'wait_response', 'human', 'code'].includes(s.action) || (s.action === 'assert' && s.hints?.assert === 'title');
     const loc = pageLevel ? '' : narrow(s, pw ? playwrightLocator(s, warn) : cypressLocator(s, warn), pw, warn);
     const ref = valueRefsOf([s])[0];
     const value = ref ? (required.add(ref), envName(ref).replace(/^UNDERSTUDY_/, '')) : quote(literalValue(s) ?? (s.action === 'goto' ? s.url : ''));
@@ -260,7 +260,8 @@ export function emitFlow(flow: Flow, framework: Framework = 'playwright-ts'): Em
       }
       default: lines.push(pw ? `await ${loc}.click(${force});` : `${loc}.click(${force});`);
     }
-    if (!['wait_url', 'wait_text', 'wait_response', 'assert', 'human'].includes(s.action)) actionsAt.push(startsAt);
+    // Code only the exported test runs (narration, a helper) is not an action a response wait is counted from.
+    if (!['wait_url', 'wait_text', 'wait_response', 'assert', 'human'].includes(s.action) && !(s.action === 'code' && s.hints?.emitOnly === true)) actionsAt.push(startsAt);
   }
 
   const refs = [...required];
