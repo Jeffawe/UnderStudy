@@ -65,8 +65,8 @@ The graph now answers for that:
 - `gaps`: in recall and doctor, worded for asking the user or recording the
   flow that makes a state true.
 - Edges: `EXTENDS` became `BUILT_FROM {at}` (one per part, a variant's copy
-  when it has one); `PLANNED {at}` became `RAN`. The demo builds "pay with
-  store credit and return it" from two recordings' segments and runs it.
+  when it has one); `PLANNED {at}` became `RAN`. The demo (Small Goods) lives
+  in the understudy-relate repo, not here.
 
 ## Built
 

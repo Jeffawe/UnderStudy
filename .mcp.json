@@ -2,20 +2,11 @@
   "mcpServers": {
     "understudy": {
       "command": "npx",
-      "args": [
-        "tsx",
-        "src/entry/mcp.ts"
-      ],
-      "env": {
-        "UNDERSTUDY_DB": "relate:demo/memory.rl"
-      }
+      "args": ["tsx", "src/entry/mcp.ts"]
     },
     "playwright": {
       "command": "npx",
-      "args": [
-        "-y",
-        "@playwright/mcp@latest"
-      ]
+      "args": ["-y", "@playwright/mcp@latest"]
     }
   }
 }
