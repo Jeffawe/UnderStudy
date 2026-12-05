@@ -5,6 +5,12 @@ What changed in each release of `@jeffawe/understudy`. Newest first.
 ## Unreleased
 
 ### Added
+- **A flow can be kept whole** (`save --whole`, `understudy_save { whole: true }`,
+  or later `edit <app> <flow> --whole` / `--no-whole`). A flow that is one piece
+  by nature, such as a tour made for a video, is never distilled into
+  segments: `distill` and `understudy_distill` refuse it, and `flows` shows
+  "kept whole". Marking it isn't an edit, so it stays proven; a re-save keeps
+  the mark.
 - **Code for the exported test only** (`hints: { emitOnly: true }` on a code
   step). `emit` writes it where it stands; a run skips it. For what only the
   test file can supply: narration for a video (`await say('…')`), an

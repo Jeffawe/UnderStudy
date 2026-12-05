@@ -75,6 +75,13 @@ export interface Flow {
    */
   madeBy?: 'user' | 'agent';
   /**
+   * Kept whole: it is never split into segments (distilling refuses it). For a
+   * flow that is one piece by nature — a tour made for a video, a one-off —
+   * whose parts nothing else would reuse. Set when saving or by `edit`, and a
+   * re-save keeps it. Missing = can be distilled.
+   */
+  whole?: boolean;
+  /**
    * False when it was kept without a passing replay (skipped, or kept after
    * failing). Missing = proven. The first run that passes sets it back, and
    * fills in what a replay records: the page each step lands on.
