@@ -268,18 +268,21 @@ async function cmdDoctor() {
     console.log('           (full Chromium not installed — only needed for record --new-browser and --headed)');
   }
 
-  // The planning graph: which engine answers, and what each app's memory is missing.
-  const { engineSetting, gapLines, loadGraph, makeGraph } = await import('../plan/graph.js');
-  const engine = (await makeGraph({ flows: [], pages: [] })).engine;
-  console.log(`graph      ${engine === 'relate' ? 'Relate, embedded' : engineSetting() === 'relate' ? "plain — Relate can't load (see above)" : 'plain (UNDERSTUDY_GRAPH=plain)'}`);
-  const { flows } = await store.collections();
-  for (const app of ((await flows.distinct('app')) as string[]).sort()) {
-    const gaps = (await loadGraph(app)).gaps();
-    const unmade = gapLines({ ...gaps, unusedStates: [], flowsWithoutPages: [] });
-    const others = gaps.unusedStates.length + gaps.flowsWithoutPages.length;
-    if (!unmade.length && !others) continue;
-    for (const line of unmade) console.log(`gap        ${app}: ${line}`);
-    if (others) console.log(`gap        ${app}: ${others} more (states nothing needs, flows without pages) — understudy graph ${app}`);
+  // The graph: whether Relate loads, and what each app's memory is missing.
+  const { gapLines, loadGraph } = await import('../plan/graph.js');
+  const { loadRelate } = await import('../plan/relate.js');
+  const relate = await loadRelate().then(() => true, (e: Error) => { console.log(`graph      ${e.message}`); process.exitCode = 1; return false; });
+  if (relate) {
+    console.log('graph      Relate, embedded');
+    const { flows } = await store.collections();
+    for (const app of ((await flows.distinct('app')) as string[]).sort()) {
+      const gaps = (await loadGraph(app)).gaps();
+      const unmade = gapLines({ ...gaps, unusedStates: [], flowsWithoutPages: [] });
+      const others = gaps.unusedStates.length + gaps.flowsWithoutPages.length;
+      if (!unmade.length && !others) continue;
+      for (const line of unmade) console.log(`gap        ${app}: ${line}`);
+      if (others) console.log(`gap        ${app}: ${others} more (states nothing needs, flows without pages) — understudy graph ${app}`);
+    }
   }
 
   const states = await store.waitForVectorIndexes(60_000).catch(() => store.vectorIndexStates());
@@ -1156,7 +1159,7 @@ async function cmdGraph(positional: string[], flags: Flags) {
 
   const { loadGraphData, gapLines } = await import('../plan/graph.js');
   const { loadRelate, relateGraph } = await import('../plan/relate.js');
-  await loadRelate().catch((e: Error) => fail(`the Relate graph engine can't load: ${e.message.split('\n')[0]}`, 'npm install @relate/relate'));
+  await loadRelate().catch((e: Error) => fail(e.message, 'npm install @relate/relate'));
   const data = await loadGraphData(app, variant);
   if (!data.flows.length) fail(`no flows for '${app}' yet`, 'record one, then `understudy save <hash> "<name>"`');
 

@@ -48,7 +48,7 @@ export async function findBridge(app: string, from: Flow, to: Flow, graph?: Grap
   if (end && start && end === start) return { found: true, steps: [], how: `${from.slug} ends where ${to.slug} starts` };
 
   // 2. The page map knows the clicks from this page to that one.
-  const route = end && start ? (graph ?? await loadGraph(app, from.variant)).route(end, start, { maxHops: 4 }) : undefined;
+  const route = end && start ? (graph ?? await loadGraph(app, from.variant)).route(end, start) : undefined;
   const lastUrl = from.steps.at(-1)?.url ?? from.startUrl;
   if (route?.length) {
     const origin = new URL(lastUrl).origin;

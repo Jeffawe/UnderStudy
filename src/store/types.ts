@@ -153,9 +153,9 @@ export interface Page {
   sig: string;
   urlPattern: string;
   /**
-   * Known ways out of this page. `source`: how it's known — a run walked it,
-   * or an agent answered a seam with it; missing on links saved before that
-   * was kept. The same link may be here once per source: read them through
+   * Known ways out of this page. `source`: how it's known — a run walked it
+   * (the only kind written now), or an agent once answered a seam with it;
+   * missing on links saved before that was kept. The same link may be here once per source: read them through
    * memory/pages.ts `mergeLinks`. Only walked links are chained into longer
    * routes (plan/graph.ts).
    */

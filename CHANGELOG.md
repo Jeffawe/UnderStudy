@@ -162,10 +162,9 @@ variant's copy gets its own name; older versions don't read either.
 - **A Relate graph engine** (`src/plan/relate.ts`): the graph questions about
   how flows connect — routes through the page map, the states parts need,
   what memory lacks — in Cypher, over an in-memory graph of the app's flows,
-  states and pages, using the embedded Relate database (`@relate/relate`, an
-  optional dependency). `UNDERSTUDY_GRAPH=relate|plain` picks the engine
-  (relate by default on the `relate` branch); if Relate can't load, it says
-  so and uses the plain one.
+  states and pages, using the embedded Relate database (`@relate/relate`, a
+  dependency). It is the only engine: if Relate can't load, recall, build and
+  `doctor` say so. A build asks one graph for all its bridges and unmet states.
 - **`understudy graph <app>`** writes an app's graph to a Relate file
   (`--out <file.rl>`) to open and query, and lists what memory is missing:
   states nothing establishes, states nothing needs, flows with no recorded page.

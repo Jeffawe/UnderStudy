@@ -17,24 +17,20 @@
  * hundreds of documents, so building it is cheap, and it can never disagree
  * with the documents it came from.
  *
- * `plainGraph` answers in TypeScript. A Relate graph engine (plan/relate.ts)
- * answers the same questions in Cypher; both must agree, and
- * test/graph.test.ts runs the same cases against each. UNDERSTUDY_GRAPH picks
- * one (see RELATE.md).
+ * Relate (plan/relate.ts) answers, in Cypher. The interface is the seam another
+ * engine would fill (a plain TypeScript one was removed, see RELATE.md).
  */
 
 import { collections } from '../store/db.js';
 import type { Flow, Page } from '../store/types.js';
 import { pickVariant } from '../flows/variants.js';
 import { mergeLinks } from '../memory/pages.js';
+import { relateGraph } from './relate.js';
 
 /** What a graph needs of a flow: never its steps or embedding. */
-export type GraphFlow = Pick<Flow, 'slug' | 'title' | 'destructive' | 'requires' | 'establishes' | 'startState' | 'endState'> & { proven?: boolean | undefined };
+export type GraphFlow = Pick<Flow, 'slug' | 'requires' | 'establishes' | 'startState' | 'endState'>;
 export type GraphPage = Pick<Page, 'sig' | 'links'>;
 export interface GraphData { flows: GraphFlow[]; pages: GraphPage[] }
-
-/** A flow that makes a state true, as a state question shows it. */
-export interface Maker { slug: string; title: string; destructive?: true; unproven?: true }
 
 /** A state a flow in the chain needs, that nothing before it makes true. */
 export interface Need {
@@ -42,7 +38,8 @@ export interface Need {
   /** Where in the chain the flow needing it is. */
   at: number;
   neededBy: string;
-  establishedBy: Maker[];
+  /** The flows that make it true. */
+  establishedBy: string[];
 }
 
 /** One click of a route: on page `from`, the control that leads to page `to`. */
@@ -58,143 +55,33 @@ export interface Gaps {
   flowsWithoutPages: { slug: string; missing: ('start' | 'end')[] }[];
 }
 
+/** The most clicks a route may take. */
+export const MAX_HOPS = 4;
+
 export interface Graph {
-  readonly engine: 'plain' | 'relate';
-  /** Unmet states along `chain` (flow slugs, in order), first first. `holds`: states the agent said are already true. */
-  needsFor(chain: string[], holds: Iterable<string>): Need[];
+  /** Unmet states along `chain` (flow slugs, in order), first first. */
+  needsFor(chain: string[]): Need[];
   /**
-   * The fewest clicks from page `from` to page `to`, at most `maxHops`, or
+   * The fewest clicks from page `from` to page `to`, at most MAX_HOPS, or
    * undefined. A one-click route may use any link; a longer one only links a
-   * run has walked — an agent's answer is trusted for its own seam, not as a
-   * stepping stone nobody checked.
+   * run walked: a link nobody checked is not a stepping stone.
    */
-  route(from: string, to: string, opts: { maxHops: number }): Click[] | undefined;
+  route(from: string, to: string): Click[] | undefined;
   gaps(): Gaps;
 }
 
-export type Engine = Graph['engine'];
-
-/** The engine when UNDERSTUDY_GRAPH doesn't say. `relate` on the relate branch; `plain` on main. */
-export const DEFAULT_ENGINE: Engine = 'relate';
-
-/** UNDERSTUDY_GRAPH=relate|plain, else the default. */
-export function engineSetting(env = process.env): Engine {
-  const raw = env.UNDERSTUDY_GRAPH?.trim().toLowerCase();
-  if (!raw) return DEFAULT_ENGINE;
-  if (raw === 'relate' || raw === 'plain') return raw;
-  throw new Error(`UNDERSTUDY_GRAPH must be "relate" or "plain", not "${env.UNDERSTUDY_GRAPH}"`);
-}
-
-/** One app's graph, as a run on `variant` would see it, in the engine the settings choose. */
+/** One app's graph, as a run on `variant` would see it. */
 export async function loadGraph(app: string, variant?: string): Promise<Graph> {
-  return makeGraph(await loadGraphData(app, variant));
-}
-
-let warned = false;
-
-/**
- * A graph in the chosen engine. Relate is an optional dependency: if it can't
- * load (not installed, or no build for this platform), say so once on stderr
- * and answer with the plain engine — the same answers, without it. Anything
- * else Relate throws is a bug, and is thrown.
- */
-export async function makeGraph(data: GraphData, engine = engineSetting()): Promise<Graph> {
-  if (engine === 'relate') {
-    const relate = await import('./relate.js');
-    const why = await relate.loadRelate().then(() => undefined, (e: Error) => e.message.split('\n')[0]);
-    if (!why) return relate.relateGraph(data);
-    if (!warned) {
-      warned = true;
-      process.stderr.write(`understudy: the Relate graph engine can't load (${why}) — it uses the plain one. Install @relate/relate, or set UNDERSTUDY_GRAPH=plain.\n`);
-    }
-  }
-  return plainGraph(data);
+  return relateGraph(await loadGraphData(app, variant));
 }
 
 export async function loadGraphData(app: string, variant?: string): Promise<GraphData> {
   const c = await collections();
   const [flows, pages] = await Promise.all([
-    c.flows.find({ app }, { projection: { slug: 1, variant: 1, title: 1, destructive: 1, proven: 1, requires: 1, establishes: 1, startState: 1, endState: 1 } }).toArray(),
+    c.flows.find({ app }, { projection: { slug: 1, variant: 1, requires: 1, establishes: 1, startState: 1, endState: 1 } }).toArray(),
     c.pages.find({ app }, { projection: { sig: 1, links: 1 } }).toArray(),
   ]);
   return { flows: pickVariant(flows, variant), pages: pages.map((p) => ({ sig: p.sig, links: mergeLinks(p.links) })) };
-}
-
-const maker = (f: GraphFlow): Maker => ({
-  slug: f.slug, title: f.title, ...(f.destructive ? { destructive: true as const } : {}), ...(f.proven === false ? { unproven: true as const } : {}),
-});
-
-export function plainGraph(data: GraphData): Graph {
-  const bySlug = new Map(data.flows.map((f) => [f.slug, f]));
-  const links = new Map(data.pages.map((p) => [p.sig, p.links]));
-
-  return {
-    engine: 'plain',
-
-    needsFor(chain, holds) {
-      const held = new Set(holds);
-      const made = new Set<string>();
-      const needs: Need[] = [];
-      for (const [at, slug] of chain.entries()) {
-        const flow = bySlug.get(slug);
-        for (const state of flow?.requires ?? []) {
-          if (made.has(state) || held.has(state) || needs.some((n) => n.state === state)) continue;
-          needs.push({ state, at, neededBy: slug, establishedBy: data.flows.filter((f) => f.establishes?.includes(state)).map(maker) });
-        }
-        for (const state of flow?.establishes ?? []) made.add(state);
-      }
-      return needs;
-    },
-
-    route(from, to, { maxHops }) {
-      // Breadth first: the first time `to` is reached is by the fewest clicks.
-      const cameFrom = new Map<string, Click>();
-      let frontier = [from];
-      for (let hop = 1; hop <= maxHops && frontier.length; hop++) {
-        const next: string[] = [];
-        for (const sig of frontier) {
-          for (const l of links.get(sig) ?? []) {
-            if (l.to === from || cameFrom.has(l.to)) continue;
-            const click = { from: sig, to: l.to, role: l.via.role, name: l.via.name };
-            if (l.to === to && (hop === 1 || l.source === 'run')) return [...pathTo(cameFrom, sig, from), click];
-            if (l.source !== 'run') continue; // only walked links lead further
-            cameFrom.set(l.to, click);
-            next.push(l.to);
-          }
-        }
-        frontier = next;
-      }
-      return undefined;
-    },
-
-    gaps() {
-      const needed = new Map<string, string[]>();
-      const made = new Map<string, string[]>();
-      for (const f of data.flows) {
-        for (const s of f.requires ?? []) needed.set(s, [...(needed.get(s) ?? []), f.slug]);
-        for (const s of f.establishes ?? []) made.set(s, [...(made.get(s) ?? []), f.slug]);
-      }
-      const byName = (a: [string, unknown], b: [string, unknown]) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0);
-      return {
-        unmadeStates: [...needed].filter(([s]) => !made.has(s)).sort(byName).map(([state, neededBy]) => ({ state, neededBy })),
-        unusedStates: [...made].filter(([s]) => !needed.has(s)).sort(byName).map(([state, establishedBy]) => ({ state, establishedBy })),
-        flowsWithoutPages: data.flows
-          .map((f) => ({ slug: f.slug, missing: [...(f.startState ? [] : ['start' as const]), ...(f.endState ? [] : ['end' as const])] }))
-          .filter((f) => f.missing.length),
-      };
-    },
-  };
-}
-
-/** The clicks from `from` to `sig`, following the breadcrumbs back. */
-function pathTo(cameFrom: Map<string, Click>, sig: string, from: string): Click[] {
-  const path: Click[] = [];
-  for (let at = sig; at !== from; ) {
-    const c = cameFrom.get(at)!;
-    path.unshift(c);
-    at = c.from;
-  }
-  return path;
 }
 
 /** Gaps as lines a person reads (doctor, `understudy graph`); none when there are none. */

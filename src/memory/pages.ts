@@ -21,10 +21,11 @@ const TRUST = { run: 2, agent: 1 } as const;
 /**
  * A page's links, one per destination and control, each with the strongest
  * evidence for it. Writers only ever add (`$addToSet`, the same on every
- * database): a run adds `source: 'run'`, an agent's answer `source: 'agent'`,
- * and links from before either was kept have none. So one link can be stored
- * up to three times; a run walking a link an agent gave makes it a walked
- * link, with nothing rewritten.
+ * database): a run adds `source: 'run'`. Older memory may hold links an
+ * agent's seam answer gave (`source: 'agent'`, no longer written) and links
+ * from before either was kept (none). So one link can be stored up to three
+ * times; a run walking one of those makes it a walked link, with nothing
+ * rewritten.
  */
 export function mergeLinks(links: Link[]): Link[] {
   const best = new Map<string, Link>();

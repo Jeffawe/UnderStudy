@@ -55,6 +55,7 @@
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
+    "@relate/relate": "1.5.0",
     "bson": "^7.3.4",
     "playwright": "^1.62.1",
     "zod": "^4.6.7"
@@ -102,8 +103,5 @@
     "typescript": {
       "optional": true
     }
-  },
-  "optionalDependencies": {
-    "@relate/relate": "1.5.0"
   }
 }

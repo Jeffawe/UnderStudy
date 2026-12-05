@@ -165,6 +165,7 @@ export async function buildFromParts(
   const { parts, problems } = await loadParts(app, from.filter((p): p is string => typeof p === 'string'), opts);
   if (problems.length) throw new Error(`not saved:\n- ${problems.join('\n- ')}`);
 
+  const graph = await loadGraph(app, opts.variant); // once: every bridge and the unmet states ask it
   const steps: Step[] = [];
   const bridges: string[] = [];
   let i = 0;
@@ -181,7 +182,7 @@ export async function buildFromParts(
     const part = parts[i]!;
     const first = part.steps[0];
     if (last && !ownSince) {
-      const bridge = await findBridge(app, last, part);
+      const bridge = await findBridge(app, last, part, graph);
       if (bridge.found) {
         steps.push(...bridge.steps);
         if (bridge.steps.length) bridges.push(`before '${part.slug}': ${bridge.how}`);
@@ -205,8 +206,8 @@ export async function buildFromParts(
   const names = parts.map((p) => p.slug);
   // A state a part needs that no part before it makes true: the run must find it already so.
   const unmet: string[] = [];
-  for (const n of (await loadGraph(app, opts.variant)).needsFor(names, [])) {
-    const makers = n.establishedBy.map((m) => `'${m.slug}'`).join(' or ');
+  for (const n of graph.needsFor(names)) {
+    const makers = n.establishedBy.map((m) => `'${m}'`).join(' or ');
     unmet.push(`'${n.neededBy}' needs "${n.state}", which no part before it makes true${makers ? ` — ${makers} would` : ''}`);
   }
   return { recording: recordingOf(app, parts, steps, partsVars(parts), `parts:${names.join('+')}`), parts: names, bridges, unmet };

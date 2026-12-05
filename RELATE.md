@@ -10,10 +10,10 @@ graph-shaped questions about memory answered by a graph.
   are loaded into an in-memory Relate graph and queried. `graph.rl` is only an
   export to inspect. Reason: a `.rl` file allows one process at a time (even
   readers), and the CLI and MCP server share memory.
-- **Optional, behind a `Graph` interface** (`needsFor`, `route`, `gaps`), with a
-  plain-TypeScript implementation that is today's behaviour and the test
-  oracle. On by default on `relate`, off on `main`. `@relate/relate`
-  (Apache-2.0, ~24 MB native) installs like the other drivers.
+- **Behind a `Graph` interface** (`needsFor`, `route`, `gaps`) so another
+  engine could answer too. `@relate/relate` (Apache-2.0, ~24 MB native) is a
+  dependency. (First decided as optional, with a plain-TypeScript engine as
+  oracle and fallback; removed 2026-12-05, below.)
 - **v1 graph:** Flow, State, Page, Finding, Run nodes; REQUIRES, ESTABLISHES,
   CUT_FROM, BUILT_FROM {at}, STARTS_ON/ENDS_ON, LINKS_TO {role, name, source},
   RAN, RAISED. No Step nodes until a question needs them. `authenticated`
@@ -68,18 +68,30 @@ The graph now answers for that:
   when it has one); `PLANNED {at}` became `RAN`. The demo (Small Goods) lives
   in the understudy-relate repo, not here.
 
+## Plain engine removed (2026-12-05)
+
+Only Relate answers now; the plain TypeScript version, `UNDERSTUDY_GRAPH` and
+the fallback are gone, and so is what only the planner used:
+- `needsFor(chain)` has no `holds` (it was for state answers), and `route(from,
+  to)` no `maxHops` (always `MAX_HOPS`, 4). `Need.establishedBy` is slugs.
+- The graph carries only what the questions read: no flow title, destructive
+  or proven.
+- A build loads the graph once, not once per bridge.
+- No fallback: with Relate unable to load, recall, build and `doctor` say so
+  (`doctor` exits 1).
+- Back to discuss: a plain engine as a fallback and oracle (the randomized
+  cross-check against it went with it), and whether the graph is optional.
+- Tried and dropped: one shared in-memory database, wiped each time. Slower
+  every round (21 → 59 ms over 600 builds); a fresh one per question stays at
+  about 19 ms, and its memory levels off.
+
 ## Built
 
-1. `Graph` interface and `plainGraph` (`src/plan/graph.ts`).
-2. Relate engine (`src/plan/relate.ts`), passing the same cases plus a
-   randomized cross-check against `plainGraph` (`test/graph.test.ts`).
-3. `UNDERSTUDY_GRAPH=relate|plain` (default `relate` here; set
-   `DEFAULT_ENGINE` to `plain` on main), falling back to plain when Relate
-   can't load. `understudy graph <app> --out <file.rl>` exports the graph and
-   prints gaps. The full suite passes on both engines.
-
-4. Page links record `source`: runs `run`, agents `agent`, merged on
-   read (`src/memory/pages.ts` `mergeLinks`).
+1. `Graph` interface (`src/plan/graph.ts`).
+2. Relate engine (`src/plan/relate.ts`), tested on a gym memory (`test/graph.test.ts`).
+3. `understudy graph <app> --out <file.rl>` exports the graph and prints gaps.
+4. Page links record `source`: runs write `run` (agent seam answers wrote
+   `agent`, kept readable), merged on read (`src/memory/pages.ts` `mergeLinks`).
 
 5. Gaps in recall (`gaps`, with steps only) and in `understudy doctor`.
 

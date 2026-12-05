@@ -1,7 +1,6 @@
 /**
- * Choosing the graph engine (UNDERSTUDY_GRAPH), and `understudy graph`: the
- * command run as a user runs it, against a memory of its own, then its file
- * opened with Relate.
+ * `understudy graph`, recall and doctor: the commands run as a user runs
+ * them, against a memory of its own, then the graph's file opened with Relate.
  */
 
 import { test, after } from 'node:test';
@@ -14,7 +13,6 @@ import { join, resolve } from 'node:path';
 const dir = await mkdtemp(join(tmpdir(), 'understudy-graph-'));
 process.env.UNDERSTUDY_DB = `sqlite:${join(dir, 'memory.db')}`;
 const { collections, close } = await import('../src/store/db.js');
-const { engineSetting, makeGraph } = await import('../src/plan/graph.js');
 const { recall } = await import('../src/memory/recall.js');
 after(async () => { await close(); await rm(dir, { recursive: true, force: true }); });
 
@@ -27,15 +25,6 @@ function cli(...args: string[]): string {
     cwd: dir, env: { ...clean, UNDERSTUDY_DB: process.env.UNDERSTUDY_DB!, UNDERSTUDY_HOME: join(dir, 'home') },
   }).toString();
 }
-
-test('UNDERSTUDY_GRAPH picks the engine: relate by default on this branch, plain when asked', async () => {
-  assert.equal(engineSetting({}), 'relate');
-  assert.equal(engineSetting({ UNDERSTUDY_GRAPH: 'Plain ' }), 'plain');
-  assert.throws(() => engineSetting({ UNDERSTUDY_GRAPH: 'neo4j' }), /must be "relate" or "plain"/);
-  const data = { flows: [], pages: [] };
-  assert.equal((await makeGraph(data, 'plain')).engine, 'plain');
-  assert.equal((await makeGraph(data, 'relate')).engine, 'relate');
-});
 
 test('understudy graph: writes a Relate file of the app, and lists its gaps', async () => {
   const now = new Date();
