@@ -111,10 +111,6 @@ variant's copy gets its own name; older versions don't read either.
   is refused, naming them: one file, one test.
 
 ### Fixed
-- **On SQL databases, an ObjectId stayed an ObjectId** only when Understudy made
-  it: a document inserted with its own `_id`, or an id set by an update, came
-  back as a plain object. Stores copied documents with `structuredClone`, which
-  drops the ObjectId type; they now copy them keeping it.
 - **Controls with ": " in their name were missing** from `look`, step diffs and
   kept outlines ("Normal: 98.6 - 100.4 F", "Step 2: Review"): Playwright
   quotes those lines, and the outline skipped them.
