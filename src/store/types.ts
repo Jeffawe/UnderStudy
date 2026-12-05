@@ -41,24 +41,7 @@ export interface App {
   placeholders?: PlaceholderKind[];
   /** How long one step may wait, in ms — overrides UNDERSTUDY_TIMEOUT_MS. See store/app-settings.ts. */
   timeoutMs?: number;
-  /** Controls to click whenever they appear, in any flow: a cookie banner's "Accept", a newsletter popup's "Close". */
-  dismiss?: { role: string; name: string }[];
-  /** What to do with the browser's own dialogs (confirm, alert): Playwright dismisses them unless told. */
-  dialogs?: 'accept' | 'dismiss';
-  /**
-   * Goals to fit recall's known/unknown cutoffs from (`understudy calibrate`).
-   * Kept so `reembed` can re-fit them for a new model without asking again.
-   */
-  calibrationGoals?: CalibrationGoals;
-  /** The cutoffs fitted from them, for one embedding model. Ignored when the model changes. */
-  cutoffs?: FittedCutoffs;
   createdAt: Date;
-}
-
-/** Goals labelled with the flow that does them; `unknown` ones the app doesn't have. */
-export interface CalibrationGoals {
-  known: { flow: string; goal: string }[];
-  unknown: string[];
 }
 
 /** recall's rule for "known": top ≥ strong, or top ≥ good and ≥ margin ahead of the next flow. */
@@ -66,15 +49,6 @@ export interface Cutoffs {
   strong: number;
   good: number;
   margin: number;
-}
-
-export interface FittedCutoffs extends Cutoffs {
-  model: string;
-  dims: number;
-  fittedAt: Date;
-  /** How many goals it was fitted on, and how many the cutoffs put on the right side. */
-  goals: { known: number; unknown: number };
-  correct: number;
 }
 
 export interface Flow {
@@ -134,8 +108,6 @@ export interface Flow {
   outcome: string;
   /** True if running it commits something real (a purchase, a submission). */
   destructive: boolean;
-  /** Where a capture deliberately stops, and why. Read by whoever picks it up next. */
-  corrections: string[];
   /** Why it was marked destructive, e.g. 'commit-shaped control "Place order"'. */
   destructiveBecause?: string;
   /** The recording this flow was saved from (its hash), so it can be traced back. */
@@ -253,6 +225,13 @@ export interface EmbedderMeta {
   model: string;
   dims: number;
   setAt: Date;
+}
+
+/** Which data migrations this database has been through (`DATA_VERSION`, store/db.ts). Lives in `meta`. */
+export interface MigratedMeta {
+  _id: 'migrated';
+  version: number;
+  at: Date;
 }
 
 export interface Run {

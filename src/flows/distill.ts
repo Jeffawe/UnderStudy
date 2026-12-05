@@ -125,7 +125,6 @@ export async function saveDistilled(app: string, slug: string, answer: unknown):
       $set: {
         intent: d.intent, outcome: d.outcome, preconditions: d.preconditions as Precondition[],
         requires: d.requires ?? [], establishes: d.establishes ?? [],
-        corrections: (d.corrections ?? []).map((x) => `${x.rule}: ${x.detail}${x.stepIndex !== undefined ? ` (step ${x.stepIndex})` : ''}`),
         searchText: parentText, ...(vectors[0] ? { embedding: vectors[0] } : {}), updatedAt: now,
         ...(recipe ? { parts: recipe, steps: [] } : {}), ...(kept ? { vars: kept } : {}),
       },
@@ -165,7 +164,7 @@ function segmentFrom(parent: Flow, s: Distilled['segments'][number]): Omit<Flow,
     requires: s.requires ?? [], establishes: s.establishes ?? [],
     outcome: s.outcome ?? '',
     destructive: Boolean(why), ...(why ? { destructiveBecause: why } : {}),
-    corrections: [], recording: parent.recording,
+    recording: parent.recording,
     startUrl: steps[0]?.url ?? parent.startUrl,
     // Only the very first segment can use the parent's saved session; a later
     // one starts mid-flow and needs the flows before it in the same plan.

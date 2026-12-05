@@ -7,13 +7,12 @@
  * parser library would be more code than it saves.
  */
 
-import { recordLive } from '../adapters/recorder/live.js';
 import { parseScript } from '../adapters/recorder/script.js';
 import { startExtensionRecorder, DEFAULT_PORT, extensionDir, firefoxExtensionDir } from '../adapters/recorder/extension.js';
 import { listRecordings, loadRecording, saveRecording } from '../core/recording-store.js';
 import { authKey, loadSession, saveSession } from '../core/auth-cache.js';
 import { buildRecording, type RawRecording } from '../core/recording.js';
-import { checkVariant, dropVariant, promoteVariant, resolveFlow, runsOf, variantDiff } from '../flows/variants.js';
+import { checkVariant, dropVariant, promoteVariant, resolveFlow, variantDiff } from '../flows/variants.js';
 import type { ReplayResult } from '../core/replay.js';
 import { execute, MissingValuesError, type Executed, type ExecuteOptions } from '../flows/execute.js';
 import { remember } from '../memory/notes.js';
@@ -21,7 +20,6 @@ import { distillRequest, saveDistilled } from '../flows/distill.js';
 import { readFile, writeFile } from 'node:fs/promises';
 import { join, resolve as resolvePath } from 'node:path';
 import { existsSync } from 'node:fs';
-import { chromium } from 'playwright';
 import { emitFlow, envName as emitEnvName, type Framework } from '../flows/emit.js';
 import { start, runGoal } from '../flows/run-goal.js';
 import { assemble } from '../flows/assemble.js';
@@ -34,7 +32,7 @@ import { VERSION } from './version.js';
 import { defined } from '../core/defined.js';
 import { recall, stepLine, type Recall } from '../memory/recall.js';
 import { setPlaceholders, appPlaceholders } from '../memory/placeholders.js';
-import { handlersFor, setAppHandlers, setAppTimeout, timeoutFor, type AppHandlers } from '../store/app-settings.js';
+import { setAppTimeout, timeoutFor } from '../store/app-settings.js';
 import * as store from '../store/db.js';
 import { readConfig, writeConfig, loadedFrom, HOME, expandHome, writeEnvValues } from '../store/settings.js';
 
@@ -53,14 +51,10 @@ USAGE
 COMMANDS
   config                where settings come from; set them, or point at an env file
   doctor                check the database, vector search and embedder
-  reembed               rebuild every vector with the model now configured, then
-                        re-fit each app's recall cutoffs from its kept goals
-  calibrate <app>       fit when recall calls a goal known, for this app and model
+  reembed               rebuild every vector with the model now configured
   record <app>          capture a flow in your own Chrome, with the extension
   extension             where the Chrome extension is, and how to load it
-  app <app>             an app's settings, e.g. --placeholder email, --timeout 20000,
-                        --dismiss button="Accept cookies" (clicked whenever it appears;
-                        repeatable, --no-dismiss clears), --dialogs accept|dismiss|default
+  app <app>             an app's settings, e.g. --placeholder email, --timeout 20000
   import <app> <file>   read an existing Playwright script into a recording
   recordings [app]      list captured recordings
   save <hash> "<name>"  prove a recording by replaying it, then save it as a flow
@@ -90,7 +84,7 @@ COMMANDS
   drop <app> <flow> --variant <name>
                         delete a variant's copy; that variant uses the main flow again
 
-  MCP server for agents: understudy-mcp (see REASONER.md).
+  MCP server for agents: understudy-mcp (it tells the agent how to use it).
 
 RECORD (in your own Chrome — load extension/ unpacked once, see extension/README.md)
   --port <n>            port the extension talks to (default 7397)
@@ -256,6 +250,7 @@ async function cmdDoctor() {
   }
 
   // Replay needs the headless browser; recording happens in your own Chrome.
+  const { chromium } = await import('playwright');
   try {
     const b = await chromium.launch({ headless: true });
     await b.close();
@@ -282,67 +277,8 @@ async function cmdReembed() {
   const { reembed } = await import('../store/reembed.js');
   const r = await reembed();
   console.log(`re-embedded ${r.flows} flows and ${r.notes} notes with ${r.model}`);
-
-  // A new model scores on a new scale: re-fit the cutoffs wherever there are goals to fit on.
-  const { recalibrateAll } = await import('../memory/calibrate.js');
-  const { refitted, withoutGoals } = await recalibrateAll();
-  for (const c of refitted) {
-    console.log(`calibrated ${c.app}: ${c.saved ? `${cutoffLine(c.after)} — ${c.after.correct}/${c.total} goals right` : `not saved — ${c.notes.join('; ')}`}`);
-  }
-  for (const app of withoutGoals) console.log(`not calibrated ${app}: no goals kept — run: understudy calibrate ${app} --template`);
 }
 
-const cutoffLine = (c: { strong: number; good: number; margin: number }) =>
-  `strong ${c.strong.toFixed(3)}, good ${c.good.toFixed(3)} + margin ${c.margin.toFixed(3)}`;
-
-/**
- * understudy calibrate <app> [--goals file] [--dry-run]   fit recall's cutoffs
- * understudy calibrate <app> --template                   a goals file to fill in
- */
-async function cmdCalibrate(positional: string[], flags: Flags) {
-  const [app] = positional;
-  if (!app) fail('calibrate needs an app', 'understudy calibrate myapp --goals goals.json');
-  const { calibrate } = await import('../memory/calibrate.js');
-
-  if (flags.has('template')) {
-    const { flows } = await store.collections();
-    const list = await flows.find({ app }, { projection: { slug: 1, title: 1 } }).toArray();
-    if (!list.length) fail(`no flows for '${app}'`);
-    const known = Object.fromEntries(list.map((f) => [f.slug, [`<another way to say: ${f.title}>`]]));
-    console.log(JSON.stringify({ known, unknown: ['<a goal that sounds like this app, but that it has no flow for>'] }, null, 2));
-    return;
-  }
-
-  let goals: { known: { flow: string; goal: string }[]; unknown: string[] } | undefined;
-  const file = str(flags.get('goals'));
-  if (file) {
-    let raw: { known?: Record<string, string[]>; unknown?: string[] };
-    try { raw = JSON.parse(await readFile(file, 'utf8')); } catch (e) { fail(`can't read ${file}: ${(e as Error).message}`); }
-    const placeholder = (g: string) => /^<.*>$/.test(g.trim());
-    goals = {
-      known: Object.entries(raw.known ?? {}).flatMap(([flow, gs]) => (gs ?? []).filter((g) => !placeholder(g)).map((goal) => ({ flow, goal }))),
-      unknown: (raw.unknown ?? []).filter((g) => !placeholder(g)),
-    };
-  }
-
-  const c = await calibrate(app, { ...(goals ? { goals } : {}), ...(flags.has('dry-run') ? { dryRun: true } : {}) });
-  console.log(`${c.app} with ${c.model}: ${c.flows} flows, ${c.total} goals — ${c.goals.known} known + ${c.goals.fromRuns} from runs, ${c.goals.unknown} unknown + ${c.goals.leftOut} by leaving a flow out\n`);
-  console.log(`before  ${cutoffLine(c.before)}  (${c.before.source})  ${c.before.correct}/${c.total} right`);
-  console.log(`fitted  ${cutoffLine(c.after)}  ${c.after.correct}/${c.total} right`);
-  if (c.mistakes.length) {
-    console.log('\nstill wrong with the fitted cutoffs');
-    for (const m of c.mistakes) {
-      console.log(`  ${m.verdict === 'known' ? 'called known' : 'missed     '}  ${m.score.toFixed(3)}${m.next !== undefined ? ` (next ${m.next.toFixed(3)})` : ''}  "${m.goal}" → ${m.top ?? '-'}${m.expected ? `, wanted ${m.expected}` : ''}`);
-    }
-  }
-  if (c.misranked.length) {
-    console.log(`\n${c.model} ranked another flow first for ${c.misranked.length} known goal(s) — no cutoff fixes that:`);
-    for (const m of c.misranked) console.log(`  "${m.goal}" → ${m.top}, wanted ${m.expected}`);
-  }
-  for (const n of c.notes) console.log(`\nnote: ${n}`);
-  console.log(c.saved ? '\nsaved — recall uses these cutoffs for this app with this model' : flags.has('dry-run') ? '\ndry run — nothing kept' : '\nnot saved (goals kept) — add more and run again');
-  if (!c.saved && !flags.has('dry-run')) process.exitCode = 1;
-}
 
 // --- config ------------------------------------------------------------------
 
@@ -434,6 +370,8 @@ async function cmdRecord(positional: string[], flags: Flags) {
   // needs Playwright's full Chromium (~350 MB), which isn't installed by default
   // — replay only needs the headless build.
   if (!flags.has('new-browser')) return cmdRecordExtension(slug, flags);
+  const { chromium } = await import('playwright');
+  const { recordLive } = await import('../adapters/recorder/live.js');
   if (!existsSync(chromium.executablePath())) {
     fail(
       "--new-browser needs Playwright's full Chromium (~350 MB), which isn't installed",
@@ -559,28 +497,12 @@ async function cmdApp(positional: string[], flags: Flags) {
     const out = await setAppTimeout(app, timeout === 'default' ? null : Number(timeout)).catch((e: Error) => fail(e.message));
     console.log(`${app}: a step may wait ${out.timeoutMs ? `${out.timeoutMs} ms` : 'the default (UNDERSTUDY_TIMEOUT_MS, else 10000 ms)'}`);
   }
-  // What pops up on its own: --dismiss button="Accept cookies" (repeatable), --dialogs accept|dismiss|default.
-  const dismiss = all(flags, 'dismiss');
-  const dialogs = str(flags.get('dialogs'));
-  const handled = dismiss.length || flags.has('no-dismiss') || dialogs !== undefined;
-  if (handled) {
-    const list = dismiss.map((d) => {
-      const at = d.indexOf('=');
-      return at > 0 ? { role: d.slice(0, at), name: d.slice(at + 1).replace(/^"|"$/g, '') } : fail(`--dismiss role=name, e.g. --dismiss button="Accept cookies", not ${d}`);
-    });
-    const h = await setAppHandlers(app, {
-      ...(dismiss.length ? { dismiss: list } : flags.has('no-dismiss') ? { dismiss: null } : {}),
-      ...(dialogs !== undefined ? { dialogs: dialogs === 'default' ? null : dialogs } : {}),
-    }).catch((e: Error) => fail(e.message));
-    printHandlers(app, h);
-  }
   const kinds = all(flags, 'placeholder');
   if (!kinds.length && !flags.has('no-placeholders')) {
-    if (timeout !== undefined || handled) return;
+    if (timeout !== undefined) return;
     const current = await appPlaceholders(app);
     console.log(`${app}: placeholders ${current.length ? current.join(', ') : 'passwords only (the default)'}`);
     console.log(`${app}: a step may wait ${(await timeoutFor(app)) ?? 10000} ms`);
-    printHandlers(app, await handlersFor(app));
     return;
   }
   const out = await setPlaceholders(app, flags.has('no-placeholders') ? [] : kinds).catch((e: Error) => fail(e.message));
@@ -591,11 +513,6 @@ async function cmdApp(positional: string[], flags: Flags) {
   }
   if (out.envFile) console.log(`moved the address(es) into ${out.envFile} — memory no longer holds them`);
   else if (out.placeholders.includes('email') && !out.converted.length) console.log('no email fields with stored addresses in its flows — new ones will be converted when saved');
-}
-
-/** What the app clicks away, and does with dialogs, at any step. */
-function printHandlers(app: string, h: AppHandlers) {
-  console.log(`${app}: dismisses ${h.dismiss?.length ? h.dismiss.map((d) => `${d.role} "${d.name}"`).join(', ') : 'nothing'} whenever it appears; dialogs ${h.dialogs ?? 'dismissed (the default)'}`);
 }
 
 /** Where the Chrome extension is, and how to load it — it ships inside the package. */
@@ -693,17 +610,13 @@ function printExecuted(x: Executed) {
 
 /** `replay <hash>` runs a recording file; `replay <app> <flow>` runs a saved flow and records the run. */
 async function cmdReplay(positional: string[], flags: Flags) {
-  if (positional.length >= 2) return cmdReplayFlow(positional[0]!, positional[1]!, flags);
+  if (positional.length >= 2) return runSavedFlow(positional[0]!, positional[1]!, flags);
 
   const hash = positional[0] ?? fail('replay needs a recording hash, or an app and a flow', 'understudy recordings · understudy flows <app>');
   const recording = await loadRecording(hash).catch(() => fail(`no recording '${hash}'`, 'understudy recordings'));
   const result = await executeWithReport(recording, flags, { useLessons: false });
   printReplay(result);
   if (!result.ok) process.exitCode = 3;
-}
-
-async function cmdReplayFlow(app: string, slug: string, flags: Flags) {
-  await runSavedFlow(app, slug, flags);
 }
 
 /**
@@ -1185,13 +1098,18 @@ async function cmdFlows(positional: string[]) {
     console.log(`no flows for '${app}' yet — record one, then \`understudy save <hash> "<name>"\``);
     return;
   }
+  // Each flow's last run, from one read of the app's runs (newest first) — not one read per flow.
+  const lastRun = new Map<string, { status: string; startedAt: Date }>();
+  for (const r of await runs.find({ app }, { projection: { plan: 1, variant: 1, status: 1, startedAt: 1 } }).sort({ startedAt: -1 }).toArray()) {
+    const key = r.plan.length === 1 ? `${r.plan[0]}\u0000${r.variant ?? ''}` : undefined;
+    if (key && !lastRun.has(key)) lastRun.set(key, r);
+  }
   for (const f of rows) {
-    const last = await runs.find({ app, plan: [f.slug], ...runsOf(f.variant) }).sort({ startedAt: -1 }).limit(1).next();
+    const last = lastRun.get(`${f.slug}\u0000${f.variant ?? ''}`);
     const status = last ? `${last.status} ${last.startedAt.toISOString().slice(0, 16).replace('T', ' ')}` : 'never run';
     const marks = [f.proven === false && 'UNPROVEN', f.provenUpTo !== undefined && `proven to step ${f.provenUpTo}`, f.destructive && 'DESTRUCTIVE', f.requiresSession && 'needs session', f.kind === 'segment' && 'segment', f.madeBy === 'agent' && 'made by an agent']
       .filter(Boolean).join(', ');
-    const name = f.slug;
-    console.log(`  ${name.padEnd(32)} ${status.padEnd(24)} ${f.title}${marks ? `  [${marks}]` : ''}`);
+    console.log(`  ${f.slug.padEnd(32)} ${status.padEnd(24)} ${f.title}${marks ? `  [${marks}]` : ''}`);
     if (f.variant) for (const line of (await variantDiff(app, f.variantOf ?? f.slug, f.variant)).slice(0, 6)) console.log(`      ${line}`);
   }
 }
@@ -1248,7 +1166,7 @@ async function cmdEmit(positional: string[], flags: Flags) {
   if (framework !== 'playwright-ts' && framework !== 'cypress-js') fail('--framework must be playwright-ts or cypress-js');
   const flow = await resolveFlow(app, slug, variantFlag(flags));
   if (!flow) fail(`no flow '${slug}' for app '${app}'`, `understudy flows ${app}`);
-  const out = emitFlow(await assemble(flow, variantFlag(flags)), framework, await handlersFor(app));
+  const out = emitFlow(await assemble(flow, variantFlag(flags)), framework);
   const file = str(flags.get('out'));
   if (file) {
     await writeFile(file, out.code);
@@ -1288,7 +1206,6 @@ async function main() {
     case 'extension': return cmdExtension();
     case 'app': return cmdApp(rest, flags);
     case 'reembed': return cmdReembed();
-    case 'calibrate': return cmdCalibrate(rest, flags);
     case 'record': return cmdRecord(rest, flags);
     case 'import': return cmdImport(rest, flags);
     case 'recordings': return cmdRecordings(rest);

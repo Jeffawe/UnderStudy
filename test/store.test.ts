@@ -43,7 +43,7 @@ function flow(app: string, slug: string, kind: Flow['kind'], embedding: number[]
   return {
     app, slug, kind, embedding,
     title: slug, intent: slug, outcome: '', searchText: slug,
-    preconditions: [], destructive: false, corrections: [], steps: [],
+    preconditions: [], destructive: false, steps: [],
     createdAt: now, updatedAt: now,
   };
 }
@@ -122,6 +122,26 @@ test('filters by kind', async () => {
 test('one flow per slug per app', async () => {
   const { flows } = await collections();
   await assert.rejects(flows.insertOne(flow('shop', 'log-in', 'segment', vec(0))), /duplicate key/);
+});
+
+test('a database is migrated once: later starts do not read its flows again', async () => {
+  const { meta, flows } = await collections();
+  const migrated = () => (meta as unknown as { findOne(f: object): Promise<{ version: number } | null> }).findOne({ _id: 'migrated' });
+  assert.ok(await migrated(), 'the first start recorded it');
+
+  // A flow in an old shape (steps with no ids), added after that: a marked database is not scanned for it.
+  const old = flow('shop', 'old-shape', 'recording', vec(5));
+  old.steps = [{ action: 'goto', value: 'http://x/', url: 'http://x/', resolution: 'synthesized' }];
+  await flows.insertOne(old);
+  await ensureSchema(true);
+  assert.equal((await flows.findOne({ app: 'shop', slug: 'old-shape' }))!.steps[0]!.id, undefined, 'left as it was');
+
+  // Without the mark it is migrated, and marked again.
+  await (meta as unknown as { deleteOne(f: object): Promise<unknown> }).deleteOne({ _id: 'migrated' });
+  await ensureSchema(true);
+  assert.ok((await flows.findOne({ app: 'shop', slug: 'old-shape' }))!.steps[0]!.id, 'given its step ids');
+  assert.ok(await migrated(), 'marked again');
+  await flows.deleteOne({ app: 'shop', slug: 'old-shape' });
 });
 
 // Runs last: it switches the database onto a (fake) model.

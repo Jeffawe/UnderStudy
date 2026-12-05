@@ -11,7 +11,7 @@
 
 import { checkVariant, flowKey, resolveFlow } from './variants.js';
 import { rebase, type RawRecording } from '../core/recording.js';
-import type { ReplayResult } from '../core/replay.js';
+import { compileCode, type ReplayResult } from '../core/replay.js';
 import type { Flow, Step } from '../store/types.js';
 import { collections, ensureSchema } from '../store/db.js';
 import { embed, embedderConfig } from '../store/embed.js';
@@ -26,6 +26,7 @@ import { varsOf, VAR_NAME, withDefaults } from '../core/vars.js';
 import { applyEdits, nthProblem, type StepEdit } from './steps.js';
 import { TIMEOUT_LIMITS } from '../store/app-settings.js';
 import { defined } from '../core/defined.js';
+import type { ObjectId } from 'bson';
 import { copyProblems, markUsersUnproven, ownVars, recipeFrom } from './parts.js';
 import { assemble, partNames } from './assemble.js';
 
@@ -149,7 +150,6 @@ export async function saveFlow(recording: RawRecording, result: ReplayResult, op
     outcome: '',
     destructive: Boolean(why),
     ...(why ? { destructiveBecause: why } : {}),
-    corrections: [],
     recording: recording.hash,
     startUrl: recording.startUrl,
     requiresSession: Boolean(recording.entry?.requiresSession),
@@ -367,6 +367,8 @@ export interface RunFlowOptions extends Pick<ExecuteOptions, 'values' | 'headed'
   baseUrl?: string;
   /** The variant the run is made with: its history is that variant's. Default: the flow's. */
   variant?: string;
+  /** A run started from a goal (flows/run-goal.ts): its outcome goes on that run. */
+  run?: { id: ObjectId; goal: string };
 }
 
 /**
@@ -376,6 +378,10 @@ export interface RunFlowOptions extends Pick<ExecuteOptions, 'values' | 'headed'
 export async function runFlow(stored: Flow, opts: RunFlowOptions = {}): Promise<ProvedFlow> {
   const flow = await assemble(stored, opts.variant ?? stored.variant);
   const { app, slug } = flow;
+  // A segment cut from the middle of a recording doesn't open its own page.
+  const first = flow.steps[0];
+  const start = first && first.action !== 'goto' && first.url ? 1 : 0;
+  if (start) flow.steps = [{ action: 'goto', value: first!.url, url: first!.url, resolution: 'synthesized' }, ...flow.steps];
   const steps = withDefaults(flow.steps, { ...flow.vars, ...opts.values });
   const commit = opts.stop === 'first stop' ? await firstStop(app, steps)
     : opts.stop === 'commit' && !opts.allowPurchases ? commitSteps(steps, await destructiveControls(app))[0]
@@ -393,10 +399,11 @@ export async function runFlow(stored: Flow, opts: RunFlowOptions = {}): Promise<
   }));
   const variant = opts.variant ?? flow.variant;
   const run = await recordRun(defined({
-    app, flow: slug, result: executed.result, steps: flow.steps, mode: 'replay',
+    app, flow: slug, result: executed.result, steps: flow.steps, mode: opts.run ? 'run' as const : 'replay' as const,
     variant, unproven: flow.proven === false || undefined, vars: executed.vars,
+    goal: opts.run?.goal, runId: opts.run?.id, starts: [start],
   }));
-  const newlyProven = await proveByRun(app, slug, executed.result, 0, variant, executed.vars);
+  const newlyProven = await proveByRun(app, slug, executed.result, start, variant, executed.vars);
   const { flows } = await collections();
   return { ...executed, flow: (await flows.findOne({ _id: flow._id! }))!, ...(commit ? { commit } : {}), run, newlyProven };
 }
@@ -477,8 +484,7 @@ export function checkStep(raw: Record<string, unknown>, at: string, url: string)
   if (extra.length) problems.push(`${at}.hints can't have ${extra.join(', ')}${allowed.length ? ` (it can have ${allowed.join(', ')})` : ''}`);
   if (problems.length) return { problems };
   if (action === 'code' && typeof value === 'string') {
-    const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor as new (...a: string[]) => unknown;
-    try { new AsyncFunction('page', 'context', 'request', 'expect', value); } catch (e) { problems.push(`${at}.value doesn't parse as code: ${(e as Error).message}`); }
+    try { compileCode(value); } catch (e) { problems.push(`${at}.value doesn't parse as code: ${(e as Error).message}`); }
     if (problems.length) return { problems };
   }
   const trimmed = typeof value === 'string' && value.trim() ? value.trim() : undefined;

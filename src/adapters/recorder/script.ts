@@ -161,7 +161,7 @@ const UNEXPRESSIBLE = new Set([
  * dialog, going back, reloading, the keyboard, a call to the server.
  */
 const CODE_CALLS = new Set([
-  ...UNEXPRESSIBLE, 'on', 'once', 'off', 'goBack', 'goForward', 'reload', 'addInitScript', 'exposeFunction',
+  ...UNEXPRESSIBLE, 'on', 'once', 'off', 'addLocatorHandler', 'removeLocatorHandler', 'goBack', 'goForward', 'reload', 'addInitScript', 'exposeFunction',
   'setExtraHTTPHeaders', 'addCookies', 'clearCookies', 'setViewportSize', 'routeFromHAR', 'grantPermissions', 'setOffline',
 ]);
 

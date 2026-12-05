@@ -37,8 +37,8 @@ variant's copy gets its own name; older versions don't read either.
 - **`run` runs one flow.** A goal runs the flow recall calls known, or the
   `flow` you name; one no flow clearly does is blocked, with the closest flows.
   The planner is gone: no decompose, seam or state questions, no `--sub-goal`,
-  no `understudy answer` on the CLI. `understudy_answer` only carries on a run
-  waiting on a person. A goal no flow does is a flow to build from parts.
+  no `understudy answer` on the CLI. A goal no flow does is a flow to build
+  from parts.
   `understudy run` on the CLI is the same run as `understudy_run`: the same
   checks, a recorded run, and the same answer when it can't run.
 - **A variant's copy is a flow of its own**, named `<flow>@<variant>` and
@@ -47,6 +47,28 @@ variant's copy gets its own name; older versions don't read either.
   branch's copies where they exist.
 - `add` takes a click (`role`, `name`), a `goto` or `code`, as well as waits,
   checks and a person's steps.
+- **Faster to start.** Playwright loads only when a browser opens, so
+  `understudy --version`, `flows` and the MCP server start in about a quarter
+  of the time. A database is migrated once and marked, not scanned on every
+  start (about 300 ms less with 100 flows). `understudy flows` reads the
+  runs once, not once per flow.
+- `dotenv` is no longer a dependency; Node reads the env files itself.
+- **Eight MCP tools, not twelve.** `understudy_answer` is `understudy_run`
+  with `runId` and `answer`; `understudy_save_distilled` is
+  `understudy_distill` with `distilled`; `understudy_record` is
+  `understudy_session` with `do: "record"`; `understudy_calibrate` is gone
+  (below). Tool definitions are about 10,000 characters, from 12,200.
+- **REASONER.md is gone.** Its rules are the MCP server's instructions, which
+  every MCP client hands the agent (about 900 characters, from 6,100 loaded
+  every chat); the rest was in the tool descriptions already.
+- **Something that pops up on its own** (a cookie banner, `confirm()`) is a
+  code step, as in a Playwright test: `page.on('dialog', …)` or
+  `page.addLocatorHandler(…)`, on for the rest of the run. A script's
+  `addLocatorHandler` is kept as one.
+- **`understudy calibrate` is gone.** With an embedding model other than the
+  default, a match by meaning is now at most "unsure": recall lists the
+  closest flows and the agent picks one by name, instead of fitting cutoffs.
+- A flow's `corrections` (written by distilling, read by nothing) is gone.
 
 ### Added
 - **Code steps** (`action: "code"`): Playwright code, run as written with
@@ -54,11 +76,6 @@ variant's copy gets its own name; older versions don't read either.
   server that sets data up, a dialog to accept, a loop or a branch. One step
   to drift and distilling, whatever it does. Replays run at the app's own
   address, so `request.post('/api/…')` and `page.goto('/x')` work.
-- **What an app clicks away, and does with dialogs**: `understudy_app {
-  dismiss: [{role, name}], dialogs: "accept" | "dismiss" }` (`understudy app
-  <app> --dismiss button="Accept cookies" --dialogs accept`). A cookie banner
-  or popup is clicked away wherever it shows, in every flow of the app, and
-  an exported test does the same (`addLocatorHandler`, `page.on('dialog')`).
 
 ### Fixed (importing a script)
 - **A script read as something else was saved without a word.** A loop's

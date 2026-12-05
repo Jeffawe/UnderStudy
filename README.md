@@ -55,8 +55,9 @@ read. Already keep them in a file? Use `understudy config --env-file <path>`.
 | `UNDERSTUDY_<NAME>` | login values, e.g. `UNDERSTUDY_SECRET_PASSWORD` for `SECRET.password`. Not set? The terminal asks for it. |
 
 Another embedding model works too: set `EMBED_URL`, `EMBED_MODEL` and
-`EMBED_DIMS` for any OpenAI-style `/v1/embeddings` endpoint (OpenAI, Ollama…),
-then run `understudy calibrate <app> --template` to fit matching to it.
+`EMBED_DIMS` for any OpenAI-style `/v1/embeddings` endpoint (OpenAI, Ollama…).
+Recall then lists the closest flows and leaves the pick to you (or your agent),
+since its "known" cutoffs were set for Voyage.
 
 ### Choosing a database
 
@@ -137,9 +138,9 @@ claude mcp add understudy -- npx -y -p @jeffawe/understudy understudy-mcp --env-
 ```
 
 The agent can then recall and run flows, save what it explored, split flows
-into reusable pieces, and write down what it learns.
-[REASONER.md](REASONER.md) is how an agent should use it. Mid-run it may ask
-you to do a step only a person can do; answer in the chat.
+into reusable pieces, and write down what it learns. The server tells the agent
+how to use it, so there's nothing else to load. Mid-run it may ask you to do a
+step only a person can do; answer in the chat.
 
 ## Where your data goes
 
@@ -158,7 +159,6 @@ Recorder privacy policy:
 ## Learn more
 
 - [understudy.jeffawe.dev](https://understudy.jeffawe.dev): the overview
-- [REASONER.md](REASONER.md): for agents
 - [extension/README.md](extension/README.md): the Chrome recorder
 
 ## License

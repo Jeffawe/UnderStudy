@@ -49,17 +49,18 @@ after(async () => {
 
 const text = (r: unknown) => ((r as { content: { text: string }[] }).content[0]!.text);
 
-test('twelve tools and short instructions — every session pays for them', async () => {
+test('eight tools and short instructions — every session pays for them', async () => {
   const { tools } = await client.listTools();
   assert.deepEqual(tools.map((t) => t.name).sort(), [
-    'understudy_answer', 'understudy_app', 'understudy_calibrate', 'understudy_distill', 'understudy_findings', 'understudy_recall', 'understudy_record',
-    'understudy_remember', 'understudy_run', 'understudy_save', 'understudy_save_distilled', 'understudy_session',
+    'understudy_app', 'understudy_distill', 'understudy_findings', 'understudy_recall',
+    'understudy_remember', 'understudy_run', 'understudy_save', 'understudy_session',
   ]);
   const total = tools.reduce((n, t) => n + (t.description?.length ?? 0) + JSON.stringify(t.inputSchema).length, 0);
-  assert.ok(total < 11000, `tool definitions are ${total} chars — keep them lean`);
+  assert.ok(total < 10500, `tool definitions are ${total} chars — keep them lean`);
   const instructions = client.getInstructions() ?? '';
   assert.match(instructions, /Start with understudy_recall/, 'an agent is told where to start');
-  assert.ok(instructions.length < 300, `instructions are ${instructions.length} chars — every session pays for them; put the rest on a tool`);
+  assert.match(instructions, /Never ask for a password in chat/);
+  assert.ok(instructions.length < 1200, `instructions are ${instructions.length} chars — every session pays for them; put the rest on a tool`);
 });
 
 test('recall on an empty app says it does not know', async () => {
@@ -80,7 +81,7 @@ test('a goal on an app with no flows says so, instead of asking how to plan it',
 });
 
 test('ask the user to record, then save it — the whole path over MCP', { timeout: 120_000 }, async () => {
-  const started = JSON.parse(text(await client.callTool({ name: 'understudy_record', arguments: { app: 'shop', port: 0 } })));
+  const started = JSON.parse(text(await client.callTool({ name: 'understudy_session', arguments: { do: 'record', app: 'shop', port: 0 } })));
   assert.equal(started.status, 'waiting for the user');
   assert.ok(started.tellTheUser.some((l: string) => /Record from this page/.test(l)));
 
@@ -166,20 +167,6 @@ test('x', async ({ page }) => {
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
-});
-
-test('an agent sets what an app clicks away and does with dialogs; bad ones are refused, null clears', async () => {
-  const app = async (args: Record<string, unknown>) => client.callTool({ name: 'understudy_app', arguments: { app: 'handled', ...args } });
-  const set = JSON.parse(text(await app({ dismiss: [{ role: 'button', name: 'Accept cookies' }], dialogs: 'accept' })));
-  assert.deepEqual(set.dismiss, [{ role: 'button', name: 'Accept cookies' }]);
-  assert.equal(set.dialogs, 'accept');
-  assert.deepEqual(JSON.parse(text(await app({}))).dismiss, [{ role: 'button', name: 'Accept cookies' }], 'kept');
-  const bad = await app({ dismiss: [{ role: 'button', name: ' ' }] });
-  assert.equal(bad.isError, true);
-  assert.match(text(bad), /dismiss\[0\] needs role and name/);
-  const cleared = JSON.parse(text(await app({ dismiss: null, dialogs: null })));
-  assert.equal(cleared.dismiss, undefined);
-  assert.equal(cleared.dialogs, undefined);
 });
 
 test('an agent turns on email placeholders; a flow saved afterwards keeps its address out of memory', { timeout: 120_000 }, async () => {
@@ -332,11 +319,11 @@ test('wait for the visit', async ({ page }) => {
     assert.equal(ran.question.kind, 'human');
     assert.equal(ran.question.ask, 'Accept the visit in the provider portal');
 
-    const bad = await client.callTool({ name: 'understudy_answer', arguments: { runId: ran.runId, answer: { ok: 'sure' } } });
+    const bad = await client.callTool({ name: 'understudy_run', arguments: { runId: ran.runId, answer: { ok: 'sure' } } });
     assert.equal(bad.isError, true, 'a non-answer is refused, and the run keeps waiting');
 
     shop.set({ approved: true }); // the person does it
-    const done = JSON.parse(text(await client.callTool({ name: 'understudy_answer', arguments: { runId: ran.runId, answer: { done: true } } })));
+    const done = JSON.parse(text(await client.callTool({ name: 'understudy_run', arguments: { runId: ran.runId, answer: { done: true } } })));
     assert.equal(done.status, 'passed', JSON.stringify(done));
     assert.equal(done.doneByAPerson.length, 1);
     assert.deepEqual(done.nowProven, ['have-the-provider-accept-the-visit'], 'a full pass proves the rest');
@@ -408,4 +395,13 @@ test('variants over MCP: save a copy, recall names it, drop deletes it, promote 
   assert.equal(promoted.body.replaced, true, JSON.stringify(promoted.body));
   const now = await call('understudy_recall', { app: 'vshop', goal: 'open-my-page' });
   assert.equal(now.body.steps.at(-1).name, 'Cart', 'the copy is the main flow now');
+});
+
+test('merged tools: run answers by runId, distill stores with distilled, and each says what it needs', async () => {
+  const noRun = await client.callTool({ name: 'understudy_run', arguments: { runId: '0123456789abcdef01234567', answer: { done: true } } });
+  assert.match(text(noRun), /isn't waiting on a person/);
+  const noGoal = await client.callTool({ name: 'understudy_run', arguments: { app: 'shop' } });
+  assert.match(text(noGoal), /run needs app and goal/);
+  const stored = await client.callTool({ name: 'understudy_distill', arguments: { app: 'shop', flow: 'no-such-flow', distilled: { intent: 'x' } } });
+  assert.equal(stored.isError, true, 'a distillation of a flow that does not exist is refused, not stored');
 });

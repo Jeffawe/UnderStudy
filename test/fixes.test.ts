@@ -29,7 +29,7 @@ const flowOf = (steps: Partial<Step>[], vars?: Record<string, string>) => {
   const now = new Date();
   return {
     app: 'shop', slug: 'f', title: 'F', intent: 'f', kind: 'recording', preconditions: [], outcome: '', destructive: false,
-    corrections: [], recording: 'x', startUrl: url, requiresSession: false, searchText: '', createdAt: now, updatedAt: now,
+    recording: 'x', startUrl: url, requiresSession: false, searchText: '', createdAt: now, updatedAt: now,
     steps: steps.map((s) => ({ url, resolution: 'script-literal', ...s })), ...(vars ? { vars } : {}),
   } as unknown as Flow;
 };
