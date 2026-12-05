@@ -1,4 +1,4 @@
-/** The MCP server, spoken to over stdio by a real MCP client — the way Claude Code or Codex would. */
+/** The MCP server, spoken to over stdio by a real MCP client — the way an agent's client would. */
 
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';

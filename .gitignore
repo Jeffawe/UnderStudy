@@ -24,7 +24,7 @@ playwright-report/
 .playwright-mcp/
 
 # Local working docs — kept on the developer's machine, not in the repo.
-CLAUDE.md
+# (An agent's own instruction file is ignored in .git/info/exclude.)
 ARCHITECTURE.md
 ROADMAP.md
 # Packaged extension zips (npm run extension:package)

@@ -2,6 +2,18 @@
 
 What changed in each release of `@jeffawe/understudy`. Newest first.
 
+## Unreleased
+
+### Fixed
+- **On SQL databases, an ObjectId stayed an ObjectId** only when Understudy
+  made it: a document inserted with its own `_id`, or an id set by an update,
+  came back as a plain object. Stores copied documents with `structuredClone`,
+  which drops the ObjectId type; they now copy them keeping it.
+
+### Changed
+- The docs, the site and the MCP server's comments no longer name particular
+  agents or clients: any MCP client works.
+
 ## 0.8.0 — 2026-12-05
 
 **Upgrade every machine that shares a database.** The first time this version

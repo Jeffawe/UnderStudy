@@ -23,7 +23,7 @@
 import { createHash } from 'node:crypto';
 import { EJSON, ObjectId } from 'bson';
 import { SCHEMA, type Adapter, type Collection, type Cursor, type Document, type FindOptions, type VectorIndexState } from './adapter.js';
-import { applyUpdate, matches, nearest, project, seedFrom, sortBy } from './query.js';
+import { applyUpdate, clone, matches, nearest, project, seedFrom, sortBy } from './query.js';
 
 type Doc = Record<string, unknown>;
 
@@ -131,7 +131,7 @@ export function openSql(driver: SqlDriver, prefix: string): Adapter {
     }
 
     async function insert(sql: Sql, doc: Doc): Promise<ObjectId> {
-      const d = structuredClone(doc);
+      const d = clone(doc);
       d._id ??= new ObjectId();
       await write(sql, d, true);
       doc._id = d._id; // MongoDB's insertOne gives the document its _id; callers rely on it.
@@ -196,13 +196,13 @@ export function openSql(driver: SqlDriver, prefix: string): Adapter {
       replaceOne: async (filter, replacement, options) => writing(async (tx) => {
         const [old] = await load(tx, filter as Document, true);
         if (old) {
-          await write(tx, { ...structuredClone(replacement as Doc), _id: old._id }, false);
+          await write(tx, { ...clone(replacement as Doc), _id: old._id }, false);
           return { matchedCount: 1 };
         }
         if (options?.upsert) {
           const id = (filter as Document)._id;
           const plainId = id !== undefined && (id instanceof ObjectId || typeof id !== 'object');
-          await insert(tx, { ...structuredClone(replacement as Doc), ...(plainId ? { _id: id } : {}) });
+          await insert(tx, { ...clone(replacement as Doc), ...(plainId ? { _id: id } : {}) });
         }
         return { matchedCount: 0 };
       }, options?.upsert),

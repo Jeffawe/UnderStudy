@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * understudy MCP server — memory and execution for any agent that speaks MCP
- * (Claude Code, Codex, Cursor…). The agent is the model: Understudy never
+ * (any MCP client). The agent is the model: Understudy never
  * calls one. INSTRUCTIONS (below) is the contract for using these tools: every
  * MCP client hands it to the agent, so nothing else needs loading.
  *

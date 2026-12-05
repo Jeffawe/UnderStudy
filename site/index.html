@@ -84,10 +84,9 @@
 npx playwright install --only-shell chromium
 understudy config set MONGODB_URI="mongodb+srv://…" EMBED_KEY="…"</pre></div>
   <p>Then add it to your agent. It starts and stops with the agent's session, and reads your settings from the env file, so keys never go in the agent's config or the chat:</p>
-  <div class="code"><div class="bar"><span>Claude Code</span><button type="button">Copy</button></div><pre>claude mcp add understudy -- \
-  npx -y -p @jeffawe/understudy understudy-mcp \
+  <div class="code"><div class="bar"><span>MCP server command</span><button type="button">Copy</button></div><pre>npx -y -p @jeffawe/understudy understudy-mcp \
   --env-file ~/.understudy/understudy.env</pre></div>
-  <p class="note">Any MCP client works — Claude Code, Codex, Cursor. To record, install the <a href="https://chromewebstore.google.com/detail/understudy-recorder/mdobdjogkgimabdpmbmhhcdeoahoapjf">Understudy recorder</a> from the Chrome Web Store — Chrome, Edge, Brave or another Chromium browser.</p>
+  <p class="note">Any MCP client works: give it that command as a stdio server named <code>understudy</code>. To record, install the <a href="https://chromewebstore.google.com/detail/understudy-recorder/mdobdjogkgimabdpmbmhhcdeoahoapjf">Understudy recorder</a> from the Chrome Web Store — Chrome, Edge, Brave or another Chromium browser.</p>
 
   <h2>How it works</h2>
   <ol class="steps">

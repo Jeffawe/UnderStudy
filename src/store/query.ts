@@ -22,6 +22,22 @@ type Doc = Record<string, unknown>;
 
 const isPlain = (v: unknown): v is Doc =>
   typeof v === 'object' && v !== null && !Array.isArray(v) && !(v instanceof Date) && !(v instanceof ObjectId) && !(v instanceof RegExp);
+/**
+ * A deep copy of a document or value: arrays and plain objects copied, Dates
+ * copied, and everything else — ObjectIds, RegExps, other BSON values — kept
+ * as itself, since nothing changes them in place. `structuredClone` would
+ * turn an ObjectId into a plain object, so a document inserted with its own
+ * id, or an id set by an update, came back as one.
+ */
+export function clone<T>(v: T): T {
+  if (v instanceof Date) return new Date(v.getTime()) as T;
+  if (Array.isArray(v)) return v.map(clone) as T;
+  if (v && typeof v === 'object' && [Object.prototype, null].includes(Object.getPrototypeOf(v))) {
+    return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, clone(x)])) as T;
+  }
+  return v;
+}
+
 const isOperators = (v: unknown): v is Doc => isPlain(v) && Object.keys(v).length > 0 && Object.keys(v).every((k) => k.startsWith('$'));
 
 // --- reading a path --------------------------------------------------------------
@@ -162,15 +178,15 @@ export function applyUpdate(doc: Doc, update: Document, inserting = false): void
   for (const [op, fields] of Object.entries(update)) {
     for (const [path, value] of Object.entries(fields as Doc)) {
       switch (op) {
-        case '$set': setPath(doc, path, structuredClone(value)); break;
-        case '$setOnInsert': if (inserting) setPath(doc, path, structuredClone(value)); break;
+        case '$set': setPath(doc, path, clone(value)); break;
+        case '$setOnInsert': if (inserting) setPath(doc, path, clone(value)); break;
         case '$unset': unsetPath(doc, path); break;
         case '$inc': setPath(doc, path, (Number(getPath(doc, path) ?? 0)) + Number(value)); break;
         case '$addToSet': {
           const list = getPath(doc, path);
           if (list !== undefined && !Array.isArray(list)) throw new Error(`$addToSet: ${path} is not an array`);
           const arr = (list as unknown[] | undefined) ?? [];
-          if (!arr.some((x) => same(x, value))) arr.push(structuredClone(value));
+          if (!arr.some((x) => same(x, value))) arr.push(clone(value));
           setPath(doc, path, arr);
           break;
         }
@@ -185,7 +201,7 @@ export function seedFrom(filter: Document): Doc {
   const doc: Doc = {};
   for (const [k, v] of Object.entries(filter)) {
     if (k.startsWith('$') || isOperators(v)) continue;
-    setPath(doc, k, structuredClone(v));
+    setPath(doc, k, clone(v));
   }
   return doc;
 }
@@ -197,7 +213,7 @@ export function project<T extends Doc>(doc: T, projection: Record<string, 0 | 1>
   if (!projection || !Object.keys(projection).length) return doc;
   const including = Object.entries(projection).some(([k, v]) => k !== '_id' && v);
   if (!including) {
-    const out = structuredClone(doc);
+    const out = clone(doc);
     for (const [k, v] of Object.entries(projection)) if (!v) unsetPath(out, k);
     return out;
   }
@@ -206,7 +222,7 @@ export function project<T extends Doc>(doc: T, projection: Record<string, 0 | 1>
   for (const [k, v] of Object.entries(projection)) {
     if (!v || k === '_id') continue;
     const value = getPath(doc, k);
-    if (value !== undefined) setPath(out, k, structuredClone(value));
+    if (value !== undefined) setPath(out, k, clone(value));
   }
   return out as T;
 }

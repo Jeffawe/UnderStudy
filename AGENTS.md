@@ -6,20 +6,13 @@ in a database (SQLite by default, or MongoDB and others), so the user can ask fo
 a goal such as "test login" and you use the remembered app instead of clicking
 blindly through it.
 
-This file is the Codex entry point. Keep it small. How to use Understudy comes
-with its MCP server (its instructions and tool descriptions).
+This file is the entry point for agents that read `AGENTS.md`. Keep it small. How to
+use Understudy comes with its MCP server (its instructions and tool descriptions).
 
-## Launch profile
+## Scope
 
-When starting Codex specifically for this repository, use the scoped profile:
-
-```bash
-codex --profile understudy-only --cd /path/to/understudy
-```
-
-That profile is intentionally Understudy-only. Do not use broader profiles or
-approve access outside this folder unless the user explicitly asks for that
-specific task.
+Start the agent scoped to this folder. Do not approve access outside it unless
+the user explicitly asks for that specific task.
 
 ## Every session
 
