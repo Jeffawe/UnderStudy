@@ -2,6 +2,16 @@
 
 What changed in each release of `@jeffawe/understudy`. Newest first.
 
+## Unreleased
+
+### Added
+- **A flow can be kept whole** (`save --whole`, `understudy_save { whole: true }`,
+  or later `edit <app> <flow> --whole` / `--no-whole`). A flow that is one piece
+  by nature, such as a tour made for a video, is never distilled into
+  segments: `distill` and `understudy_distill` refuse it, and `flows` shows
+  "kept whole". Marking it isn't an edit, so it stays proven; a re-save keeps
+  the mark.
+
 ## 0.9.0 — 2026-12-05
 
 ### Added

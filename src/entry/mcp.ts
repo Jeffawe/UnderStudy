@@ -29,7 +29,7 @@ import { acceptPaths } from '../flows/runs.js';
 import { collections } from '../store/db.js';
 import { startExtensionRecorder, extensionDir, type ExtensionRecorder } from '../adapters/recorder/extension.js';
 import { saveRecording, loadRecording, recordingPath } from '../core/recording-store.js';
-import { checkStep, editFlow, proveAndSave, proveFlow, slugify, type SaveOutcome } from '../flows/save.js';
+import { checkStep, editFlow, proveAndSave, proveFlow, setWhole, slugify, type SaveOutcome } from '../flows/save.js';
 import { alignRecording, buildFromParts } from '../flows/parts.js';
 import { partNames } from '../flows/assemble.js';
 import type { RawRecording } from '../core/recording.js';
@@ -259,7 +259,7 @@ async function answerRun(runId: string, answer: unknown) {
 }
 
 server.registerTool('understudy_distill', {
-  description: 'A saved flow\'s numbered steps and the app\'s vocabulary, to name it and split it into segments. Ask the user first. With distilled: store your answer (validated, every problem at once; nothing written unless all is valid).',
+  description: 'A saved flow\'s numbered steps and the app\'s vocabulary, to name it and split it into segments. Ask the user first. A flow saved whole is refused. With distilled: store your answer (validated, every problem at once; nothing written unless all is valid).',
   inputSchema: { app: z.string(), flow: z.string(), distilled: z.record(z.string(), z.unknown()).optional() },
 }, ({ app, flow, distilled }) => wrap(() => (distilled ? saveDistilled(app, flow, distilled) : distillRequest(app, flow))));
 
@@ -351,6 +351,7 @@ server.registerTool('understudy_save', {
     drop: z.boolean().optional().describe('With variant: delete the copy.'),
     verify: z.boolean().optional().describe('false: keep it unreplayed, unproven until a run passes (an irreversible flow).'),
     note: z.string().optional().describe('With verify false: why.'),
+    whole: z.boolean().optional().describe('true: keep the flow whole, never distilled (a one-off); false: allow it again. With flow and nothing else, only sets this.'),
   },
 }, (a) => wrap(async () => {
   if (a.flow) {
@@ -370,7 +371,13 @@ server.registerTool('understudy_save', {
       };
     }
     const changes = a.add?.length || a.edit?.length || a.vars;
+    // Kept whole is a mark on the flow, not a change to its steps: it stays proven, and nothing replays.
+    if (a.whole !== undefined && !changes) {
+      const f = await setWhole(a.app, a.flow, a.whole, a.variant);
+      return { flow: f.slug, whole: Boolean(f.whole), note: f.whole ? 'never distilled' : 'can be distilled again' };
+    }
     const edited = changes ? await editFlow(a.app, a.flow, defined({ add: a.add, edit: a.edit?.map((e) => defined(e)), vars: a.vars }), a.variant) : undefined;
+    if (a.whole !== undefined) await setWhole(a.app, a.flow, a.whole, a.variant);
     if (edited && a.verify === false) return { flow: edited.slug, steps: edited.steps.length, unproven: edited.unprovenBecause };
     return { ...(edited ? { edited: edited.unprovenBecause?.replace(/^edited: | — .*$/g, '') } : {}), ...(await proveSaved(a.app, a.flow, a)) };
   }
@@ -418,13 +425,13 @@ server.registerTool('understudy_save', {
 /** Prove a recording by replaying it and keep it as a flow; what the save tells the agent. */
 async function saveProven(
   rec: RawRecording, name: string, madeBy: 'user' | 'agent',
-  a: { values?: Record<string, string> | undefined; intent?: string | undefined; slug?: string | undefined; variant?: string | undefined; verify?: boolean | undefined; note?: string | undefined; from?: unknown[] | undefined },
+  a: { values?: Record<string, string> | undefined; intent?: string | undefined; slug?: string | undefined; variant?: string | undefined; verify?: boolean | undefined; note?: string | undefined; from?: unknown[] | undefined; whole?: boolean | undefined },
   parts: string[] | undefined, bridges: string[], extra: { dropped?: string[]; droppedUploads?: number } = {},
 ) {
   let out;
   try {
     out = await proveAndSave(rec, defined({
-      title: name, madeBy, parts, values: a.values, intent: a.intent, slug: a.slug, variant: a.variant,
+      title: name, madeBy, parts, values: a.values, intent: a.intent, slug: a.slug, variant: a.variant, ...(a.whole ? { whole: true } : {}),
       ...(a.verify === false ? { verify: false, unproven: a.note ? `saved by an agent without a replay: ${a.note}` : 'saved by an agent without a replay' } : {}),
     }));
   } catch (e) {

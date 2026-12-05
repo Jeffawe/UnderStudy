@@ -23,7 +23,7 @@ import { existsSync } from 'node:fs';
 import { emitFlow, envName as emitEnvName, type Framework } from '../flows/emit.js';
 import { start, runGoal } from '../flows/run-goal.js';
 import { assemble } from '../flows/assemble.js';
-import { checkStep, editFlow, proveAndSave, proveFlow, runFlow, slugify, type FlowChange, type ProveAndSave } from '../flows/save.js';
+import { checkStep, editFlow, proveAndSave, proveFlow, runFlow, setWhole, slugify, type FlowChange, type ProveAndSave } from '../flows/save.js';
 import { alignRecording, buildFromParts } from '../flows/parts.js';
 import type { Flow } from '../store/types.js';
 import { acceptPaths, type RecordedRun } from '../flows/runs.js';
@@ -73,6 +73,8 @@ COMMANDS
   edit <app> <flow> --at <n|id> --set '<json>'   (or --remove)
                         change a step's fields (null clears one), or remove it;
                         a name or value may use {{var}}, with --var var=default
+  edit <app> <flow> --whole | --no-whole
+                        keep a flow whole (never distilled), or allow it again
   findings <app>        what looked broken, most severe first
   recall <app> "<goal>" what memory knows about a goal — nothing runs
   run <app> "<goal>"    find the flow that does the goal, and run it
@@ -118,6 +120,8 @@ SAVE and BUILD
   --slug <name>         the flow's short name (default: made from the name)
   --intent <text>       what the flow is for, if different from its name
   --force               save even though the proving replay failed
+  --whole               keep the flow whole: it is never distilled into segments
+                        (later: edit <app> <flow> --whole | --no-whole)
 
 FINDINGS
   --all                 include findings already triaged
@@ -831,7 +835,7 @@ async function cmdSave(positional: string[], flags: Flags) {
   await saveAndReport(recording, titleWords.join(' '), {
     ...(aligned ? { parts: aligned.parts } : {}),
     values: valuesFromFlags(flags), headed: flags.has('headed'),
-    verify: !flags.has('no-verify'), force: flags.has('force'),
+    verify: !flags.has('no-verify'), force: flags.has('force'), ...(flags.has('whole') ? { whole: true } : {}),
     ...(slug ? { slug } : {}), ...(intent ? { intent } : {}),
     ...(variantFlag(flags) ? { variant: variantFlag(flags)! } : {}),
   });
@@ -852,7 +856,7 @@ async function cmdBuild(positional: string[], flags: Flags) {
   for (const b of built.bridges) console.log(`bridge   ${b}`);
   await saveRecording(built.recording);
   await saveAndReport(built.recording, name, {
-    parts: built.parts, madeBy: 'user', values: valuesFromFlags(flags), headed: flags.has('headed'), force: flags.has('force'),
+    parts: built.parts, madeBy: 'user', values: valuesFromFlags(flags), headed: flags.has('headed'), force: flags.has('force'), ...(flags.has('whole') ? { whole: true } : {}),
     ...(slug ? { slug } : {}), ...(str(flags.get('intent')) ? { intent: str(flags.get('intent'))! } : {}),
     ...(variantFlag(flags) ? { variant: variantFlag(flags)! } : {}),
   });
@@ -1068,7 +1072,15 @@ async function cmdEdit(positional: string[], flags: Flags) {
       return [v.slice(0, eq), v.slice(eq + 1)];
     }));
   }
-  if (!change.add && !change.edit && !change.vars) fail('edit needs --before/--step, --at with --set or --remove, or --var', `understudy edit ${app} ${slug} --at 3 --set '{"name":"{{bundle}} bundle"}' --var bundle=Family`);
+  // Kept whole is not an edit of the steps: the flow stays proven.
+  if (flags.has('whole') || flags.has('no-whole')) {
+    if (flags.has('whole') && flags.has('no-whole')) fail('--whole or --no-whole, not both');
+    if (change.add || change.edit || change.vars) fail('--whole and --no-whole change the flow\'s mark, not its steps — run them on their own');
+    const flow = await setWhole(app, slug, flags.has('whole'), variantFlag(flags)).catch((e: Error) => fail(e.message));
+    console.log(flow.whole ? `marked   ${app}/${slug}: kept whole — it is never distilled` : `marked   ${app}/${slug}: can be distilled again`);
+    return;
+  }
+  if (!change.add && !change.edit && !change.vars) fail('edit needs --before/--step, --at with --set or --remove, --var, or --whole / --no-whole', `understudy edit ${app} ${slug} --at 3 --set '{"name":"{{bundle}} bundle"}' --var bundle=Family`);
   const flow = await editFlow(app, slug, change, variantFlag(flags)).catch((e: Error) => fail(e.message));
   console.log(`edited   ${app}/${slug}: ${flow.unprovenBecause?.replace(/^edited: | — .*$/g, '')} (${flow.steps.length} steps now)`);
   if (flow.vars) console.log(`         variables: ${Object.entries(flow.vars).map(([k, v]) => `${k} = ${JSON.stringify(v)}`).join(', ')}`);
@@ -1107,7 +1119,7 @@ async function cmdFlows(positional: string[]) {
   for (const f of rows) {
     const last = lastRun.get(`${f.slug}\u0000${f.variant ?? ''}`);
     const status = last ? `${last.status} ${last.startedAt.toISOString().slice(0, 16).replace('T', ' ')}` : 'never run';
-    const marks = [f.proven === false && 'UNPROVEN', f.provenUpTo !== undefined && `proven to step ${f.provenUpTo}`, f.destructive && 'DESTRUCTIVE', f.requiresSession && 'needs session', f.kind === 'segment' && 'segment', f.madeBy === 'agent' && 'made by an agent']
+    const marks = [f.proven === false && 'UNPROVEN', f.provenUpTo !== undefined && `proven to step ${f.provenUpTo}`, f.destructive && 'DESTRUCTIVE', f.requiresSession && 'needs session', f.kind === 'segment' && 'segment', f.whole && 'kept whole', f.madeBy === 'agent' && 'made by an agent']
       .filter(Boolean).join(', ');
     console.log(`  ${f.slug.padEnd(32)} ${status.padEnd(24)} ${f.title}${marks ? `  [${marks}]` : ''}`);
     if (f.variant) for (const line of (await variantDiff(app, f.variantOf ?? f.slug, f.variant)).slice(0, 6)) console.log(`      ${line}`);

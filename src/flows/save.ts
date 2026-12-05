@@ -103,6 +103,8 @@ export interface SaveOptions {
   intent?: string;
   /** 'agent' when an agent drove it and handed over the script. Default 'user'. */
   madeBy?: 'user' | 'agent';
+  /** Keep it whole: never split into segments. Default: as the flow it replaces, else no. */
+  whole?: boolean;
   /** Set when it's being kept without a passing replay: why. Marks the flow unproven. */
   unproven?: string;
   /**
@@ -124,7 +126,7 @@ export async function saveFlow(recording: RawRecording, result: ReplayResult, op
   const key = flowKey(app, slug, variant);
 
   // Ids carried over from the version this replaces, so whatever points at its steps still does.
-  const previous = await flows.findOne(key, { projection: { steps: 1, vars: 1, parts: 1 } });
+  const previous = await flows.findOne(key, { projection: { steps: 1, vars: 1, parts: 1, whole: 1 } });
   const steps = withIds(stepsFrom(recording, result), previous?.steps);
   const vars = defaultsFor(steps, recording.vars);
   // Built from parts: the recipe is kept — the parts by name, and its own steps — and its own defaults.
@@ -133,6 +135,7 @@ export async function saveFlow(recording: RawRecording, result: ReplayResult, op
   const kept = opts.parts ? ownVars(vars, partFlows.filter((f): f is Flow => Boolean(f)), steps) : vars;
   const why = flowDestructiveReason(withDefaults(steps, vars));
   const upTo = stoppedAt(recording, result);
+  const whole = opts.whole ?? previous?.whole ?? false;
   const intent = opts.intent ?? opts.title;
   const searchText = [opts.title, intent !== opts.title ? intent : ''].filter(Boolean).join('. ');
   const [embedding] = embedderConfig() ? await embed([searchText], 'document') : [];
@@ -146,6 +149,7 @@ export async function saveFlow(recording: RawRecording, result: ReplayResult, op
     intent,
     kind: 'recording',
     madeBy: opts.madeBy ?? 'user',
+    ...(whole ? { whole: true } : {}),
     preconditions: recording.entry?.requiresSession ? ['authenticated'] : [],
     outcome: '',
     destructive: Boolean(why),
@@ -178,6 +182,7 @@ export async function saveFlow(recording: RawRecording, result: ReplayResult, op
   if (upTo !== undefined) unset.endState = '';
   if (!kept) unset.vars = '';
   if (!recipe) unset.parts = '';
+  if (!whole) unset.whole = '';
   await flows.updateOne(
     key,
     { $set: flow, $setOnInsert: { createdAt: now }, ...(Object.keys(unset).length ? { $unset: unset } : {}) },
@@ -518,6 +523,20 @@ export function checkAdditions(flow: Pick<Flow, 'steps' | 'startUrl'>, adds: Ste
     if (checked.step) steps.push({ before: a.before, step: checked.step });
   });
   return { steps, problems };
+}
+
+/**
+ * Mark a saved flow whole (never distilled), or allow it again. Nothing about
+ * its steps changes, so it stays proven: this is not an edit.
+ */
+export async function setWhole(app: string, slug: string, whole: boolean, variant?: string): Promise<Flow> {
+  await ensureSchema();
+  const { flows } = await collections();
+  const key = flowKey(app, slug, checkVariant(variant));
+  const flow = await flows.findOne(key);
+  if (!flow) throw new Error(`no flow '${slug}'${variant ? ` (variant "${variant}")` : ''} for app '${app}'`);
+  await flows.updateOne({ _id: flow._id! }, whole ? { $set: { whole: true, updatedAt: new Date() } } : { $set: { updatedAt: new Date() }, $unset: { whole: '' } });
+  return assemble((await flows.findOne({ _id: flow._id! }))!, flow.variant);
 }
 
 /** What one call may change in a saved flow. Every index means the step where it is now. */

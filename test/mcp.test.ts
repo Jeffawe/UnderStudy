@@ -324,6 +324,34 @@ test('open the shop', async ({ page }) => {
   }
 });
 
+test('a flow kept whole: saved with whole, refused by understudy_distill, allowed again — over MCP', { timeout: 120_000 }, async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'understudy-agent-whole-'));
+  try {
+    const { writeFile } = await import('node:fs/promises');
+    const script = join(dir, 'tour.spec.ts');
+    await writeFile(script, `import { test } from '@playwright/test';
+test('tour the shop', async ({ page }) => {
+  await page.goto('${shop.url}');
+  await page.getByRole('textbox', { name: 'Username' }).fill('demo');
+});`);
+    const save = async (args: Record<string, unknown>) => JSON.parse(text(await client.callTool({ name: 'understudy_save', arguments: { app: 'shop', ...args } })));
+    const saved = await save({ name: 'Tour the shop', script, whole: true });
+    assert.equal(saved.saved, true, JSON.stringify(saved));
+    const refused = await client.callTool({ name: 'understudy_distill', arguments: { app: 'shop', flow: saved.flow } });
+    assert.equal(refused.isError, true);
+    assert.match(text(refused), /kept whole/);
+
+    // Only the mark changes: nothing replays, and the flow stays proven.
+    const off = await save({ flow: saved.flow, whole: false });
+    assert.deepEqual(off, { flow: saved.flow, whole: false, note: 'can be distilled again' });
+    const request = JSON.parse(text(await client.callTool({ name: 'understudy_distill', arguments: { app: 'shop', flow: saved.flow } })));
+    assert.equal(request.flow, saved.flow, 'now it can be distilled');
+    assert.equal((await save({ flow: saved.flow, whole: true })).whole, true);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test('a step only a person can do: saved from human(), the run asks mid-way, and finishes once they say it is done', { timeout: 120_000 }, async () => {
   const dir = await mkdtemp(join(tmpdir(), 'understudy-agent-human-'));
   shop.set({ approved: false });

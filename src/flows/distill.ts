@@ -41,6 +41,7 @@ async function loadFlow(app: string, slug: string): Promise<Flow> {
       ? `'${slug}' exists only as variant "${copy.variant}" — segments are cut from main flows; promote it first (understudy_save { flow, variant, promote: true })`
       : `no flow '${slug}' for app '${app}'`);
   }
+  if (flow.whole) throw new Error(`'${slug}' is kept whole — it is never split into segments (to allow it: understudy edit ${app} ${slug} --no-whole)`);
   if (flow.kind !== 'recording') throw new Error(`'${slug}' is a segment — distill the recording it came from (${flow.from?.flow})`);
   if (flow.parts) throw new Error(`'${slug}' is built from other flows — distill those instead`);
   // Distilling trusts every step to have passed; an unproven one may not have,
