@@ -2,7 +2,7 @@
 
 What changed in each release of `@jeffawe/understudy`. Newest first.
 
-## Unreleased
+## 0.8.1 — 2026-12-05
 
 ### Fixed
 - **On SQL databases, an ObjectId stayed an ObjectId** only when Understudy
