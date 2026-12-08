@@ -12,6 +12,11 @@ What changed in each release of `@jeffawe/understudy`. Newest first.
   "kept whole". Marking it isn't an edit, so it stays proven; a re-save keeps
   the mark.
 
+### Fixed
+- **A wrong app name says so.** `recall` answered "no flow matches it", which
+  reads as nothing recorded. It now says there is no such app and lists the
+  ones memory has, and so does a run that is blocked for this reason.
+
 ## 0.9.0 — 2026-12-05
 
 ### Added

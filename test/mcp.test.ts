@@ -66,6 +66,7 @@ test('eight tools and short instructions — every session pays for them', async
 test('recall on an empty app says it does not know', async () => {
   const r = JSON.parse(text(await client.callTool({ name: 'understudy_recall', arguments: { app: 'nothing', goal: 'log in' } })));
   assert.equal(r.verdict, 'unknown');
+  assert.match(r.why, /no app 'nothing' in memory/);
 });
 
 test('a bad remember batch comes back as a readable error, not a crash', async () => {
@@ -111,6 +112,12 @@ test('ask the user to record, then save it — the whole path over MCP', { timeo
 
   const recall = JSON.parse(text(await client.callTool({ name: 'understudy_recall', arguments: { app: 'shop', goal: 'open-the-cart' } })));
   assert.equal(recall.verdict, 'known');
+
+  // A mistyped app is named as the problem, with the apps there are.
+  const wrong = JSON.parse(text(await client.callTool({ name: 'understudy_recall', arguments: { app: 'shp', goal: 'open-the-cart' } })));
+  assert.match(wrong.why, /no app 'shp' in memory .*shop/);
+  const unmatched = JSON.parse(text(await client.callTool({ name: 'understudy_recall', arguments: { app: 'shop', goal: 'zzz qqq' } })));
+  assert.doesNotMatch(unmatched.why, /no app/);
 });
 
 test('an agent saves a flow it drove itself, as a script — proven, and marked as made by an agent', { timeout: 120_000 }, async () => {
