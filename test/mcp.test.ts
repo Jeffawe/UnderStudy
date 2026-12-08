@@ -113,6 +113,14 @@ test('ask the user to record, then save it — the whole path over MCP', { timeo
   const recall = JSON.parse(text(await client.callTool({ name: 'understudy_recall', arguments: { app: 'shop', goal: 'open-the-cart' } })));
   assert.equal(recall.verdict, 'known');
 
+  // What was written down comes with a flow named exactly, or matched by words:
+  // an agent is about to run it. Even a note sharing no word with the goal.
+  await client.callTool({ name: 'understudy_remember', arguments: { app: 'shop', facts: [{ text: 'Sign-in allows five tries an hour' }] } });
+  for (const goal of ['open-the-cart', 'open my cart']) {
+    const r = JSON.parse(text(await client.callTool({ name: 'understudy_recall', arguments: { app: 'shop', goal } })));
+    assert.deepEqual(r.notes.map((n: { text: string }) => n.text), ['Sign-in allows five tries an hour'], goal);
+  }
+
   // A mistyped app is named as the problem, with the apps there are.
   const wrong = JSON.parse(text(await client.callTool({ name: 'understudy_recall', arguments: { app: 'shp', goal: 'open-the-cart' } })));
   assert.match(wrong.why, /no app 'shp' in memory .*shop/);

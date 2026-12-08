@@ -443,30 +443,55 @@ export async function recall(app: string, goal: string, opts: { limit?: number; 
   };
 }
 
+/** With no model to pick them, how many notes recall hands over. */
+const NOTES_WITHOUT_MODEL = 20;
+
+const byMeaning = async (app: string, vector: number[], limit: number): Promise<NoteMatch[]> =>
+  (await vectorSearch<Note>('notes', app, vector, { limit })).map((n) => ({ kind: n.kind, text: n.text, score: n.score }));
+
+/**
+ * Words can't tell which notes matter ("log in" shares none with "the login
+ * limit is 5 tries"), so this is all of them up to the cap, those sharing
+ * words with the goal first, then the newest.
+ */
+async function byWords(app: string, goal: string): Promise<NoteMatch[]> {
+  const { notes } = await collections();
+  const all = await notes.find({ app }, { projection: { kind: 1, title: 1, text: 1, createdAt: 1 } }).sort({ createdAt: -1 }).toArray();
+  return all
+    .map((n) => ({ kind: n.kind, text: n.text, score: wordScore(goal, { slug: '', title: n.title ?? '', intent: n.text }) }))
+    .sort((a, b) => b.score - a.score)
+    .slice(0, NOTES_WITHOUT_MODEL);
+}
+
 async function recallFlows(app: string, goal: string, opts: { limit?: number; variant?: string }): Promise<Recall> {
   const limit = opts.limit ?? 5;
   const variant = checkVariant(opts.variant);
   const c = await collections();
   const needle = goal.trim().toLowerCase();
+  const cfg = embedderConfig();
 
-  // 1. The goal names a flow exactly: no search needed, and no doubt.
+  // 1. The goal names a flow exactly: no search needed for it, and no doubt.
   const [exact] = pickVariant(await c.flows.find(
     { app, $or: [{ slug: needle }, { variantOf: needle }, { title: { $regex: `^${needle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, $options: 'i' } }] },
     { projection: { embedding: 0, steps: 0 } },
   ).toArray(), variant);
   if (exact) {
     const [best] = await withHistory(app, [toMatch(exact, 1)], variant) as [FlowMatch];
-    return { goal, method: 'exact', verdict: 'known', best, why: withWarnings('named exactly', best), flows: [best], notes: [] };
+    // Its notes still matter, most of all now: the flow is about to be run.
+    // A model that can't be reached mustn't fail a flow named exactly.
+    const notes = cfg && await c.notes.findOne({ app })
+      ? await embed([goal], 'query', cfg).then(([v]) => byMeaning(app, v!, limit)).catch(() => byWords(app, goal))
+      : await byWords(app, goal);
+    return { goal, method: 'exact', verdict: 'known', best, why: withWarnings('named exactly', best), flows: [best], notes };
   }
 
   // 2. By meaning, if there's a model.
-  const cfg = embedderConfig();
   if (cfg) {
     const [vector] = await embed([goal], 'query', cfg);
     const [flows, notes] = await Promise.all([
       // Extra, since other variants' copies are dropped after.
       vectorSearch<Flow>('flows', app, vector!, { limit: limit * 3 }).then((found) => pickVariant(found, variant).slice(0, limit)),
-      vectorSearch<Note>('notes', app, vector!, { limit }),
+      byMeaning(app, vector!, limit),
     ]);
     const matches = await withHistory(app, rank(flows.map((f) => toMatch(f, f.score))), variant);
     const judged = judge(matches.map((m) => m.score), MEANING);
@@ -478,7 +503,7 @@ async function recallFlows(app: string, goal: string, opts: { limit?: number; va
     return {
       goal, method: 'meaning', verdict, why, flows: matches,
       ...(verdict === 'known' ? { best: matches[0]! } : {}),
-      notes: notes.map((n) => ({ kind: n.kind, text: n.text, score: n.score })),
+      notes,
     };
   }
 
@@ -490,7 +515,7 @@ async function recallFlows(app: string, goal: string, opts: { limit?: number; va
   const ranked = await withHistory(app, rank(matches).slice(0, limit), variant);
   const { verdict, why } = judge(ranked.map((m) => m.score), WORDS);
   return {
-    goal, method: 'words', verdict, why: verdict === 'known' ? withWarnings(why, ranked[0]) : why, flows: ranked, notes: [],
+    goal, method: 'words', verdict, why: verdict === 'known' ? withWarnings(why, ranked[0]) : why, flows: ranked, notes: await byWords(app, goal),
     ...(verdict === 'known' ? { best: ranked[0]! } : {}),
   };
 }

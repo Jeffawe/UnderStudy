@@ -26,6 +26,8 @@ const EMBED_DIMS = 1024;
 const { dropAll, close, collections, ensureSchema, waitForVectorIndexes, vectorSearch } =
   await import('../src/store/db.js');
 const { reembed } = await import('../src/store/reembed.js');
+const { recall } = await import('../src/memory/recall.js');
+const { remember } = await import('../src/memory/notes.js');
 import type { Flow } from '../src/store/types.js';
 import { startFakeEmbedder, axisFor } from './fake-embedder.js';
 
@@ -175,6 +177,20 @@ test('one embedding model per database, and reembed switches it', async () => {
     assert.deepEqual((await flows.findOne({ app: 'shop', slug: 'log-in' }))!.embedding, login!.embedding, 'old vectors untouched');
     process.env.EMBED_MODEL = 'model-b';
     await ensureSchema(); // and still usable with the old model
+
+    // A flow named exactly brings its notes, picked by the model…
+    await remember('shop', { facts: [{ text: 'Sign-in allows five tries an hour' }] });
+    // Atlas Search indexes a new note a moment after it's written.
+    for (let i = 0; i < 100 && !(await recall('shop', 'log-in')).notes.length; i++) await new Promise((r) => setTimeout(r, 100));
+    const asked = fake.requests.length;
+    const named = await recall('shop', 'log-in');
+    assert.equal(named.method, 'exact');
+    assert.deepEqual(named.notes.map((n) => n.text), ['Sign-in allows five tries an hour']);
+    assert.equal(fake.requests.length, asked + 1, 'the model was asked');
+    // …or by words when the model can't be reached, rather than failing.
+    fake.rateLimitNext(10);
+    assert.deepEqual((await recall('shop', 'log-in')).notes.map((n) => n.text), ['Sign-in allows five tries an hour']);
+    fake.rateLimitNext(0);
   } finally {
     await fake.close();
   }
