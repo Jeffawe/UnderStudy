@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Understudy — end-to-end tests your agent remembers</title>
-<meta name="description" content="Record a flow once. Understudy remembers it, replays it as a test, notices when your app changes, and runs goals you describe in words — as an MCP server for AI agents.">
+<meta name="description" content="Record a flow once. Understudy remembers it, replays it as a test, notices when your app changes, and runs goals you describe in words — from the command line or as an MCP server for AI agents.">
 <meta property="og:title" content="Understudy — end-to-end tests your agent remembers">
 <meta property="og:description" content="Record a flow once. Say “test login” and it replays — forever.">
 <meta property="og:image" content="https://understudy.jeffawe.dev/og.png">
@@ -61,9 +61,9 @@
 </head>
 <body>
 <main>
-  <span class="tag">MCP server · open source · Apache-2.0</span>
+  <span class="tag">CLI + MCP server · open source · Apache-2.0</span>
   <h1>End-to-end tests your agent remembers.</h1>
-  <p class="lede">Record a flow once in your own browser. Understudy remembers it, replays it as a test, notices when your app changes, and runs goals you describe in words — including goals that need pieces of several recordings.</p>
+  <p class="lede">Record a flow once in your own browser. Understudy remembers it, replays it as a test, notices when your app changes, and runs goals you describe in words. New flows can be built from ones it already has, and follow them when they change.</p>
   <div class="actions">
     <a class="btn primary" href="#install">Install</a>
     <a class="btn" href="https://www.npmjs.com/package/@jeffawe/understudy">npm</a>
@@ -72,29 +72,46 @@
 
   <h2>Why</h2>
   <div class="grid">
-    <div class="card"><h3>Cheap to rerun</h3><p>A remembered flow runs in one call — about 1.5k tokens — instead of an agent re-driving the browser for 40–100k.</p></div>
+    <div class="card"><h3>Cheap to rerun</h3><p>A remembered flow runs in one call, so nobody has to click through it again, and no agent has to work it out again.</p></div>
     <div class="card"><h3>Catches change</h3><p>Every run compares the path it took with recent runs, and turns console errors and failed requests into findings.</p></div>
-    <div class="card"><h3>Only proven flows</h3><p>A recording is replayed before it's kept. Memory never holds a flow that doesn't work.</p></div>
-    <div class="card"><h3>No secrets stored</h3><p>Passwords become placeholders, filled from your own settings at replay. Emails can too.</p></div>
+    <div class="card"><h3>Proven first</h3><p>A recording is replayed before it's kept. One you keep anyway is marked unproven until a run passes.</p></div>
+    <div class="card"><h3>No passwords stored</h3><p>Passwords become placeholders, filled from your own settings at replay. Emails can too.</p></div>
   </div>
 
   <h2 id="install">Install</h2>
-  <p>You need Node 22+ and a MongoDB with vector search — a free <a href="https://www.mongodb.com/atlas">Atlas</a> cluster works, and so does self-hosted <a href="https://www.mongodb.com/products/self-managed/community-edition">MongoDB Community Edition</a> with its search engine (<code>mongot</code>). A <a href="https://www.voyageai.com">Voyage</a> key is optional, to match goals by meaning.</p>
+  <p>You need Node 22.13+. Memory is kept in a SQLite file in <code>~/.understudy</code>, so there is no database to set up.</p>
   <div class="code"><div class="bar"><span>Terminal</span><button type="button">Copy</button></div><pre>npm install -g @jeffawe/understudy
-npx playwright install --only-shell chromium
-understudy config set MONGODB_URI="mongodb+srv://…" EMBED_KEY="…"</pre></div>
-  <p>Then add it to your agent. It starts and stops with the agent's session, and reads your settings from the env file, so keys never go in the agent's config or the chat:</p>
+npx playwright install --only-shell chromium</pre></div>
+  <p>To record, add the <a href="https://chromewebstore.google.com/detail/understudy-recorder/mdobdjogkgimabdpmbmhhcdeoahoapjf">Understudy recorder</a> from the Chrome Web Store — Chrome, Edge, Brave or another Chromium browser.</p>
+  <p class="note">Optional: keep memory in <a href="https://github.com/Jeffawe/UnderStudy#choosing-a-database">MongoDB, Postgres, MySQL, MariaDB, SQL Server or Oracle</a> instead, or add a <a href="https://www.voyageai.com">Voyage</a> key to match goals by meaning rather than by flow name.</p>
+
+  <h2>Use it</h2>
+  <div class="code"><div class="bar"><span>Terminal</span><button type="button">Copy</button></div><pre>understudy record myapp                     # record with the extension
+understudy save &lt;hash&gt; "log in as a member" # replay it, keep it if it passes
+understudy run myapp "sign in"              # find the flow for a goal, run it
+understudy findings myapp                   # what looked broken</pre></div>
+
+  <h2>With an agent</h2>
+  <p>Add it as an MCP server. It reads your settings from an env file, so keys never go in the agent's config or the chat. Understudy calls no model itself: your agent does the judging.</p>
   <div class="code"><div class="bar"><span>MCP server command</span><button type="button">Copy</button></div><pre>npx -y -p @jeffawe/understudy understudy-mcp \
   --env-file ~/.understudy/understudy.env</pre></div>
-  <p class="note">Any MCP client works: give it that command as a stdio server named <code>understudy</code>. To record, install the <a href="https://chromewebstore.google.com/detail/understudy-recorder/mdobdjogkgimabdpmbmhhcdeoahoapjf">Understudy recorder</a> from the Chrome Web Store — Chrome, Edge, Brave or another Chromium browser.</p>
+  <p class="note">Any MCP client works: give it that command as a stdio server named <code>understudy</code>.</p>
 
   <h2>How it works</h2>
   <ol class="steps">
-    <li><strong>Record</strong><span>Click through a flow in your own browser with the extension — or let the agent drive it and hand over the script.</span></li>
-    <li><strong>Save</strong><span>Understudy replays it headless and keeps it if every step passes — or, if you say so, as unproven until a run passes.</span></li>
-    <li><strong>Run</strong><span>Ask for a goal in words. It finds the flows that do it, joins them, and runs them — asking the agent only before a browser opens.</span></li>
-    <li><strong>Learn</strong><span>Drift, findings, facts and lessons build up over runs, so the next run knows more.</span></li>
+    <li><strong>Record</strong><span>Click through a flow in your browser with the extension, import a Playwright script, or let the agent explore and keep what worked.</span></li>
+    <li><strong>Save</strong><span>Understudy replays it in a fresh browser and keeps it if every step passes.</span></li>
+    <li><strong>Run</strong><span>Name a flow or ask for a goal in words. Anything that buys, books or deletes only runs when you allow it.</span></li>
+    <li><strong>Learn</strong><span>Changed paths, findings, facts and lessons build up over runs, so the next run knows more.</span></li>
   </ol>
+
+  <h2>Also</h2>
+  <div class="grid">
+    <div class="card"><h3>Built from pieces</h3><p>Split a flow into reusable parts and build new flows from them. Fix a part once and every flow using it gets the fix.</p></div>
+    <div class="card"><h3>Branch testing</h3><p>A branch keeps its own copy of a changed flow, so testing a preview deploy leaves the main one alone.</p></div>
+    <div class="card"><h3>A person in the loop</h3><p>A run can stop for what only you can do, such as a code from your phone, then carry on.</p></div>
+    <div class="card"><h3>Yours to take</h3><p>Export any flow as a Playwright or Cypress test.</p></div>
+  </div>
 
   <footer>
     <span>Understudy · Apache-2.0</span>
