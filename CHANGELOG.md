@@ -2,6 +2,14 @@
 
 What changed in each release of `@jeffawe/understudy`. Newest first.
 
+## Unreleased
+
+### Fixed
+- **Recall brings the notes along.** A flow named exactly came back with no
+  facts or lessons, just as it was about to be run, and without an embedding
+  model recall never returned any. With a model, they are the closest in
+  meaning; without one, up to 20, those sharing words with the goal first.
+
 ## 0.9.1 — 2026-12-08
 
 ### Added
