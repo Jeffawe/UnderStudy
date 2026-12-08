@@ -2,6 +2,46 @@
 
 What changed in each release of `@jeffawe/understudy`. Newest first.
 
+## Unreleased (Relate)
+
+On the `relate` branch, not in any npm release.
+
+### Added
+- **A Relate graph engine** (`src/plan/relate.ts`): the graph questions about
+  how flows connect — routes through the page map, the states parts need,
+  what memory lacks — in Cypher, over an in-memory graph of the app's flows,
+  states and pages, using the embedded Relate database (`@relate/relate`, a
+  dependency). It is the only engine: if Relate can't load, recall, build and
+  `doctor` say so. A build asks one graph for all its bridges and unmet states.
+- **`understudy graph <app>`** writes an app's graph to a Relate file
+  (`--out <file.rl>`) to open and query, and lists what memory is missing:
+  states nothing establishes, states nothing needs, flows with no recorded page.
+- **Relate as a store**: `UNDERSTUDY_DB=relate:<file.rl>` keeps memory as a
+  graph in one Relate file: every document, and the flows, states, pages,
+  links, runs and findings between them. A Relate file opens in one process at
+  a time, so Understudy works in a SQLite copy of it (shared by the MCP server
+  and the CLI) and rewrites the file shortly after changes, and on exit. With
+  no copy yet (a fresh clone) it is built from the file. `understudy flush`
+  writes it now; a file changed underneath is refused until `--force` or
+  `--reload`. `npm run test:relate` runs the suite on it.
+- **Gaps in recall and doctor.** Recall (with steps, as agents get it) lists
+  what memory lacks around the flow it found, in `gaps`, and says so in `why`
+  when the flow needs a state no flow establishes. `understudy doctor` says
+  which graph engine answers, and each app's gaps.
+- **Building from parts names the states it can't make true.** A part that
+  needs a state no earlier part establishes is listed in `unmet` (the CLI's
+  `build` prints it): the run must find it already so. `understudy build`
+  takes `--no-verify` to save without the proving replay.
+
+### Changed
+- **A bridge between two parts can be a few clicks.** When no single link
+  joins one part to the next, building from parts chains up to 4 links from
+  the page map, but only links a run has walked. The graph answers it
+  (`src/plan/graph.ts`), and the states parts need (above).
+- **Page links say how they're known.** A run's links are saved as walked
+  (`source: "run"`); older links have none. Only walked links are chained
+  into longer bridges.
+
 ## 0.9.1 — 2026-12-08
 
 ### Added
@@ -181,13 +221,6 @@ variant's copy gets its own name; older versions don't read either.
   `code`), so it installs into `~/.understudy/drivers` the first time one is
   read (needs the network, a few seconds, once; `UNDERSTUDY_NO_INSTALL=1`
   stops it). Together with MongoDB, a default install is 49 MB, not 78.
-- **A bridge between two parts can be a few clicks.** When no single link
-  joins one part to the next, building from parts chains up to 4 links from
-  the page map, but only links a run has walked. The graph answers it
-  (`src/plan/graph.ts`), and the states parts need (below).
-- **Page links say how they're known.** A run's links are saved as walked
-  (`source: "run"`); older links have none. Only walked links are chained
-  into longer bridges.
 - An unproven flow needs a clearly better match (0.05) to rank above a proven
   one in recall, not just a tie.
 - A session's `select` step says what it picked (`selected`).
@@ -209,33 +242,6 @@ variant's copy gets its own name; older versions don't read either.
   started along a flow refuses a commit a fact names the same way a run does.
 - About 900 lines of code nothing reached are removed (replay's model
   questions, retries, preludes and visual verdicts from the old design).
-
-### Added
-- **A Relate graph engine** (`src/plan/relate.ts`): the graph questions about
-  how flows connect — routes through the page map, the states parts need,
-  what memory lacks — in Cypher, over an in-memory graph of the app's flows,
-  states and pages, using the embedded Relate database (`@relate/relate`, a
-  dependency). It is the only engine: if Relate can't load, recall, build and
-  `doctor` say so. A build asks one graph for all its bridges and unmet states.
-- **`understudy graph <app>`** writes an app's graph to a Relate file
-  (`--out <file.rl>`) to open and query, and lists what memory is missing:
-  states nothing establishes, states nothing needs, flows with no recorded page.
-- **Relate as a store**: `UNDERSTUDY_DB=relate:<file.rl>` keeps memory as a
-  graph in one Relate file: every document, and the flows, states, pages,
-  links, runs and findings between them. A Relate file opens in one process at
-  a time, so Understudy works in a SQLite copy of it (shared by the MCP server
-  and the CLI) and rewrites the file shortly after changes, and on exit. With
-  no copy yet (a fresh clone) it is built from the file. `understudy flush`
-  writes it now; a file changed underneath is refused until `--force` or
-  `--reload`. `npm run test:relate` runs the suite on it.
-- **Gaps in recall and doctor.** Recall (with steps, as agents get it) lists
-  what memory lacks around the flow it found, in `gaps`, and says so in `why`
-  when the flow needs a state no flow establishes. `understudy doctor` says
-  which graph engine answers, and each app's gaps.
-- **Building from parts names the states it can't make true.** A part that
-  needs a state no earlier part establishes is listed in `unmet` (the CLI's
-  `build` prints it): the run must find it already so. `understudy build`
-  takes `--no-verify` to save without the proving replay.
 
 ## 0.7.0 — 2026-12-02
 
