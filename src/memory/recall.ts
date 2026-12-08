@@ -393,6 +393,19 @@ function plan(app: string, flow: Flow): Pick<Recall, 'steps' | 'needs' | 'vars' 
 }
 
 /**
+ * Why nothing came back, when the app itself is the reason: a mistyped name
+ * would otherwise read as "nothing recorded for this". Undefined when memory
+ * has the app.
+ */
+async function noSuchApp(app: string): Promise<string | undefined> {
+  const { apps, flows, notes } = await collections();
+  const names = await Promise.all([apps.distinct('slug'), flows.distinct('app'), notes.distinct('app')]);
+  const known = [...new Set(names.flat() as string[])].sort();
+  if (known.includes(app)) return undefined;
+  return `no app '${app}' in memory — ${known.length ? `check the name; it has: ${known.join(', ')}` : 'nothing is saved yet'}`;
+}
+
+/**
  * `withSteps`: when the verdict is known, also return the best flow's steps and
  * the login values it needs — what an agent driving the flow itself wants. Off
  * for a run, which only needs to know which flow.
@@ -400,6 +413,10 @@ function plan(app: string, flow: Flow): Pick<Recall, 'steps' | 'needs' | 'vars' 
 export async function recall(app: string, goal: string, opts: { limit?: number; withSteps?: boolean; variant?: string } = {}): Promise<Recall> {
   const found = await recallFlows(app, goal, opts);
   const r = await withVariantNames(app, found, opts.variant);
+  if (!r.flows.length && !r.notes.length) {
+    const why = await noSuchApp(app);
+    if (why) return { ...r, why };
+  }
   if (!r.best) return r;
   // The best flow, read once for its steps, its pages and how it differs from main.
   const stored = await resolveFlow(app, r.best.slug, r.best.variant);
