@@ -2,7 +2,7 @@
 
 What changed in each release of `@jeffawe/understudy`. Newest first.
 
-## Unreleased
+## 0.9.1 — 2026-12-08
 
 ### Added
 - **A flow can be kept whole** (`save --whole`, `understudy_save { whole: true }`,
