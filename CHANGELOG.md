@@ -2,7 +2,7 @@
 
 What changed in each release of `@jeffawe/understudy`. Newest first.
 
-## Unreleased
+## 0.9.2 — 2026-12-09
 
 ### Fixed
 - **Recall brings the notes along.** A flow named exactly came back with no
