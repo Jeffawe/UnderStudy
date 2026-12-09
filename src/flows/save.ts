@@ -249,6 +249,9 @@ export async function proveAndSave(recording: RawRecording, opts: ProveAndSave):
   // A value passed for a {{variable}} is what it's proven with, so it becomes the default.
   const used = varsOf(recording.events).filter((v) => opts.values?.[v] !== undefined);
   if (used.length) recording = { ...recording, vars: { ...recording.vars, ...Object.fromEntries(used.map((v) => [v, opts.values![v]!])) } };
+  // A {{variable}} with no default can't run, and replay only finds out at the step that uses it, after logging in.
+  const bare = varsOf(recording.events).filter((v) => recording.vars?.[v] === undefined);
+  if (bare.length) throw new Error(`not saved, nothing ran: ${bare.map((v) => `{{${v}}}`).join(', ')} ${bare.length > 1 ? 'have' : 'has'} no default — pass vars {${bare.map((v) => `"${v}": "<the value it is proven with>"`).join(', ')}}`);
   if (opts.verify === false) {
     // No replay, so nothing can say whether a copied sign-in is needed. Unless
     // the user said it is (ticked "I'm signed in here"), don't keep it.

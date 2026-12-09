@@ -24,7 +24,7 @@ import { recall } from '../memory/recall.js';
 import { remember } from '../memory/notes.js';
 import { start, runGoal, type RunState } from '../flows/run-goal.js';
 import { distillRequest, saveDistilled } from '../flows/distill.js';
-import { triage, listFindings } from '../flows/findings.js';
+import { triage, listFindings, type FindingDraft } from '../flows/findings.js';
 import { acceptPaths } from '../flows/runs.js';
 import { collections } from '../store/db.js';
 import { startExtensionRecorder, extensionDir, type ExtensionRecorder } from '../adapters/recorder/extension.js';
@@ -183,6 +183,16 @@ async function continueRun(state: RunState, opts: { headed?: boolean }) {
 const failedSteps = (r: Pick<ReplayResult, 'steps'>) =>
   r.steps.filter((s) => !s.ok).map((s) => ({ seq: s.seq, action: s.action, error: s.error, ...(s.saw ? { saw: s.saw } : {}) }));
 
+/**
+ * What a run found, minus what somebody already triaged: those are known, so
+ * only counted. Without this the same dozen findings came back on every run.
+ */
+function foundBy<T>(run: { findings: FindingDraft[]; triaged: string[] }, show: (f: FindingDraft) => T) {
+  const open = run.findings.filter((f) => !run.triaged.includes(f.fingerprint));
+  const known = run.findings.length - open.length;
+  return { findings: open.map(show), ...(known ? { knownFindings: `${known} already triaged, left out (understudy_findings all: true lists them)` } : {}) };
+}
+
 /** What a finished run tells the agent. */
 function report(state: Extract<RunState, { status: 'planned' }>, out: Awaited<ReturnType<typeof runGoal>>) {
   const { executed, recorded, flow, nowProven, commit } = out;
@@ -201,7 +211,7 @@ function report(state: Extract<RunState, { status: 'planned' }>, out: Awaited<Re
       : recorded.drift.firstRun ? 'first passed run of this plan — now the baseline' : recorded.drift.changed
       ? { added: recorded.drift.added, removed: recorded.drift.removed, stateChanged: recorded.drift.stateChanged }
       : 'same path',
-    findings: recorded.findings.map((f) => ({ kind: f.kind, severity: f.severity, statement: f.statement, fingerprint: f.fingerprint })),
+    ...foundBy(recorded, (f) => ({ kind: f.kind, severity: f.severity, statement: f.statement, fingerprint: f.fingerprint })),
     ...(recorded.pending ? { pathNotAccepted: 'it passed on a changed path, so it isn\'t history yet: ask the user if the change is right, then understudy_findings triage its flow_drift finding as expected (or issue)' } : {}),
     ...(executed.lessons?.fired ? { lessons: executed.lessons } : {}),
     ...(nowProven.length ? { nowProven } : {}),
@@ -339,7 +349,7 @@ server.registerTool('understudy_save', {
       .describe('Steps to add before step n: click/assert {role,name}; goto/wait_url/wait_text/human/code {value}; wait_response {value, hints}. Code for the exported test only (narration, a helper): hints {emitOnly:true}, a run skips it.'),
     edit: z.array(z.object({ at: z.union([z.number().int(), z.string()]), set: z.record(z.string(), z.unknown()).optional(), remove: z.boolean().optional() })).optional()
       .describe('at (index or id): set fields (null clears; may hold {{var}}), or remove.'),
-    vars: z.record(z.string(), z.string().nullable()).optional().describe('{{var}} defaults.'),
+    vars: z.record(z.string(), z.string().nullable()).optional().describe('{{var}} defaults: a new flow\'s too (null clears one on a saved flow).'),
     from: z.array(z.union([z.string(), z.record(z.string(), z.unknown())])).optional()
       .describe('Flows it is built on, in order; steps of its own between. With script, code or hash: the ones it contains.'),
     hash: z.string().optional(),
@@ -383,6 +393,12 @@ server.registerTool('understudy_save', {
   }
   if (!a.name) throw new Error('name is required — what the flow does, as someone would ask for it (or pass flow to prove a saved one)');
   const name = a.name;
+  // A new flow's {{variable}} defaults are the values it is proven with: vars says them as defaults, values as values.
+  if (a.vars) {
+    const nulls = Object.entries(a.vars).filter(([, v]) => v === null).map(([k]) => k);
+    if (nulls.length) throw new Error(`vars.${nulls.join(', vars.')}: null clears a saved flow's default; a new flow has none to clear`);
+    a = { ...a, values: { ...(a.vars as Record<string, string>), ...a.values } };
+  }
   const slug = a.slug ?? slugify(name);
   // Built from saved parts, with no recording: put together, then proven like any save.
   if (a.from && !a.script && !a.code && !a.hash) {
@@ -459,7 +475,7 @@ function savedReport(rec: RawRecording, out: SaveOutcome, extra: { madeBy: 'user
     } : { replayed: false }),
     ...(extra.droppedUploads ? { droppedUploads: extra.droppedUploads } : {}),
   };
-  if (!out.saved) return { saved: false, ...base, why: 'it did not replay cleanly, so it was not kept. Fix the step, or pass verify: false to keep it unproven.' };
+  if (!out.saved) return { saved: false, ...base, why: 'it did not replay cleanly, so it was not kept. Send it again with verify: false to keep it unproven, then fix the step with { flow, edit } (replays at once) — no need to resend the whole flow each time.' };
   return {
     saved: true, flow: out.flow.slug, steps: out.flow.steps.length, madeBy, ...base,
     ...(out.flow.parts ? { builtOn: partNames(out.flow.parts) } : {}), ...(out.flow.vars ? { vars: out.flow.vars } : {}),
@@ -470,7 +486,7 @@ function savedReport(rec: RawRecording, out: SaveOutcome, extra: { madeBy: 'user
     ...(out.flow.destructive ? { destructive: out.flow.destructiveBecause } : {}),
     ...provenUpTo(out.flow),
     ...endChecks(out.flow, r?.endChecks),
-    ...(out.run ? { findings: out.run.findings.map((f) => f.statement) } : {}),
+    ...(out.run ? foundBy(out.run, (f) => f.statement) : {}),
     ...(out.placeholders.converted.length ? { placeholders: out.placeholders.converted } : {}),
   };
 }
@@ -486,7 +502,7 @@ async function proveSaved(app: string, slug: string, a: { values?: Record<string
     ...provenUpTo(out.flow),
     ...(out.commit && !r.ok ? { wouldStopBefore: `step ${out.commit.index}: ${out.commit.reason}` } : {}),
     failedSteps: failedSteps(r),
-    findings: out.run.findings.map((f) => f.statement),
+    ...foundBy(out.run, (f) => f.statement),
   };
 }
 

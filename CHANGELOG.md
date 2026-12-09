@@ -2,6 +2,22 @@
 
 What changed in each release of `@jeffawe/understudy`. Newest first.
 
+## Unreleased
+
+### Fixed
+- **A finding you triaged stops coming back in reports.** A run, a save and a
+  session's save listed every finding they saw, so the same dozen came back each
+  time. Triaged ones are now only counted (`knownFindings`).
+- **A random id in an address is no longer a new page.** `cs_test_…`,
+  `ord_8f3a9c…` and other opaque ids are `:id` in a page's route, so a Stripe
+  checkout stopped showing as "changed path" on every run; findings on such
+  routes are one finding too. Pages with such ids start a fresh baseline.
+- **`vars` on a new flow.** They were dropped without a word, and a `{{variable}}`
+  with no default only failed at its step, after logging in. `vars` are now the
+  new flow's defaults, and a missing one is refused before a browser opens.
+- A failed save says how to keep it unproven and fix it with `{ flow, edit }`,
+  instead of sending the whole flow again.
+
 ## 0.9.2 — 2026-12-09
 
 ### Fixed

@@ -474,3 +474,49 @@ test('merged tools: run answers by runId, distill stores with distilled, and eac
   const stored = await client.callTool({ name: 'understudy_distill', arguments: { app: 'shop', flow: 'no-such-flow', distilled: { intent: 'x' } } });
   assert.equal(stored.isError, true, 'a distillation of a flow that does not exist is refused, not stored');
 });
+
+test('a new flow\'s {{variable}} default is said with vars, and a missing one is refused before anything runs', { timeout: 120_000 }, async () => {
+  const save = async (args: Record<string, unknown>) => {
+    const r = await client.callTool({ name: 'understudy_save', arguments: { app: 'shop', ...args } });
+    return { error: r.isError === true, body: (() => { try { return JSON.parse(text(r)); } catch { return text(r); } })() };
+  };
+  const from = ['see-the-cart', { action: 'assert', role: 'heading', name: 'Your {{thing}}', hints: { assert: 'visible' } }];
+  // No default: said at once, naming the variable and how to give it — no browser opened.
+  const t0 = Date.now();
+  const bare = await save({ name: 'Cart heading', from });
+  assert.equal(bare.error, true);
+  assert.match(bare.body, /nothing ran: \{\{thing\}\} has no default — pass vars \{"thing"/);
+  assert.ok(Date.now() - t0 < 5_000, 'refused before a browser launched');
+  assert.equal((await save({ name: 'Cart heading', from, vars: { thing: null } })).error, true, 'null clears a saved flow\'s default, not a new one\'s');
+
+  // vars on a new flow are its defaults, as values would be.
+  const ok = await save({ name: 'Cart heading', from, vars: { thing: 'cart' } });
+  assert.equal(ok.body.saved, true, JSON.stringify(ok.body));
+  assert.deepEqual(ok.body.vars, { thing: 'cart' });
+});
+
+test('a finding somebody triaged stays out of every later report, and is counted instead', { timeout: 180_000 }, async () => {
+  const call = async (name: string, args: Record<string, unknown>) => JSON.parse(text(await client.callTool({ name, arguments: args })));
+  shop.set({ broken: true });
+  try {
+    const first = await call('understudy_run', { app: 'shop', goal: 'see the cart', flow: 'see-the-cart' });
+    assert.equal(first.status, 'passed', JSON.stringify(first));
+    assert.ok(first.findings.length >= 2, 'the console error and the 500 are findings');
+    assert.equal(first.knownFindings, undefined, 'nothing was triaged yet');
+
+    const second = await call('understudy_run', { app: 'shop', goal: 'see the cart', flow: 'see-the-cart' });
+    assert.equal(second.findings.length, first.findings.length, 'still open: shown again');
+
+    await call('understudy_findings', { app: 'shop', triage: first.findings.map((f: { fingerprint: string }) => ({ fingerprint: f.fingerprint, verdict: 'noise' })) });
+    const third = await call('understudy_run', { app: 'shop', goal: 'see the cart', flow: 'see-the-cart' });
+    assert.deepEqual(third.findings, [], JSON.stringify(third.findings));
+    assert.match(third.knownFindings, new RegExp(`^${first.findings.length} already triaged`));
+
+    // Proving a saved flow reports the same way.
+    const proved = await call('understudy_save', { app: 'shop', flow: 'see-the-cart' });
+    assert.deepEqual(proved.findings, []);
+    assert.match(proved.knownFindings, /already triaged/);
+  } finally {
+    shop.set({ broken: false });
+  }
+});

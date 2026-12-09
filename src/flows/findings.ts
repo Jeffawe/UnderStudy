@@ -11,6 +11,7 @@ import { createHash } from 'node:crypto';
 import type { Collection } from '../store/adapter.js';
 import type { ReplayResult } from '../core/replay.js';
 import type { Finding } from '../store/types.js';
+import { urlPattern } from '../core/sig.js';
 
 export type FindingDraft = Pick<Finding, 'kind' | 'severity' | 'statement' | 'evidence' | 'fingerprint'>;
 
@@ -31,12 +32,11 @@ export function stable(text: string): string {
 /** For showing: whitespace squashed and cut, nothing rewritten. */
 const readable = (text: string) => text.replace(/\s+/g, ' ').trim().slice(0, 300);
 
-/** Route shape only: `https://x.com/orders/123?a=b` → `https://x.com/orders/:id`. */
+/** Route shape only: `https://x.com/orders/123?a=b` → `https://x.com/orders/:id`. Ids as a page's address has them (core/sig.ts). */
 export function routeOf(url: string | undefined): string {
   if (!url) return '';
   try {
-    const u = new URL(url);
-    return u.origin + u.pathname.replace(/\/\d+(?=\/|$)/g, '/:id');
+    return new URL(url).origin + urlPattern(url);
   } catch {
     return stable(url);
   }
