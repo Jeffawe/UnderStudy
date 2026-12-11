@@ -2,7 +2,7 @@
 
 What changed in each release of `@jeffawe/understudy`. Newest first.
 
-## Unreleased
+## 0.9.3 — 2026-12-11
 
 ### Fixed
 - **A finding you triaged stops coming back in reports.** A run, a save and a
