@@ -2,6 +2,19 @@
 
 What changed in each release of `@jeffawe/understudy`. Newest first.
 
+## Unreleased
+
+### Changed
+- **A run's findings at a glance.** A run, a save and a session's save open
+  with one line (`findingsSummary`: "2 new, 0 high, 17 seen before and still
+  open (console 12, network 5), 3 triaged") and list in full only the new
+  findings and any high one. One an earlier run already raised is counted, not
+  repeated; `understudy_findings` still lists them all. This replaces
+  `knownFindings`.
+
+### Added
+- `understudy_findings` takes `severity` (e.g. `["high"]`) to list only those.
+
 ## 0.9.3 — 2026-12-11
 
 ### Fixed

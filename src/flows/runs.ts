@@ -29,6 +29,8 @@ export interface RecordedRun {
   findings: FindingDraft[];
   /** Fingerprints among `findings` somebody already triaged: known, so reports leave them out. */
   triaged: string[];
+  /** Fingerprints among `findings` an earlier run (or remember) already raised, triaged or not. The rest are new. */
+  seenBefore: string[];
   /** It passed on a changed path: kept out of history until that's accepted. */
   pending?: true;
 }
@@ -91,10 +93,13 @@ export async function recordRun(opts: {
   }
   const fromDrift = driftFinding(name, drift);
   if (fromDrift) drafts.push(fromDrift);
-  await saveFindings(c.findings, app, drafts, now);
-  const triaged = drafts.length
-    ? (await c.findings.find({ app, fingerprint: { $in: drafts.map((d) => d.fingerprint) }, status: { $ne: 'open' } }, { projection: { fingerprint: 1 } }).toArray()).map((f) => f.fingerprint)
+  // Read before saving: a fingerprint already stored is one an earlier run saw.
+  const before = drafts.length
+    ? await c.findings.find({ app, fingerprint: { $in: drafts.map((d) => d.fingerprint) } }, { projection: { fingerprint: 1, status: 1 } }).toArray()
     : [];
+  const seenBefore = before.map((f) => f.fingerprint);
+  const triaged = before.filter((f) => f.status !== 'open').map((f) => f.fingerprint);
+  await saveFindings(c.findings, app, drafts, now);
 
   // 3. Pages, and the control that led from one to the next.
   // All in one write, in order.
@@ -146,10 +151,10 @@ export async function recordRun(opts: {
   if (opts.runId) {
     // A planned run: keep its question history and planning, add what happened.
     await c.runs.updateOne({ _id: opts.runId }, { $set: run, $unset: { question: '' } });
-    return { runId: opts.runId, drift, findings: drafts, triaged, ...(changedPath ? { pending: true as const } : {}) };
+    return { runId: opts.runId, drift, findings: drafts, triaged, seenBefore, ...(changedPath ? { pending: true as const } : {}) };
   }
   const { insertedId } = await c.runs.insertOne(run);
-  return { runId: insertedId, drift, findings: drafts, triaged, ...(changedPath ? { pending: true as const } : {}) };
+  return { runId: insertedId, drift, findings: drafts, triaged, seenBefore, ...(changedPath ? { pending: true as const } : {}) };
 }
 
 /**

@@ -141,8 +141,9 @@ const SEVERITY_RANK: Record<string, number> = { high: 3, medium: 2, low: 1 };
  * regression: a noisy console fires on every page, a broken route once.
  * Sorted here rather than in the query because severity is a word, not a rank.
  */
-export async function listFindings(coll: Collection<Finding>, app: string, opts: { all?: boolean; limit?: number } = {}): Promise<Finding[]> {
-  const rows = await coll.find(opts.all ? { app } : { app, status: 'open' }).toArray();
+export async function listFindings(coll: Collection<Finding>, app: string, opts: { all?: boolean; severity?: Finding['severity'][]; limit?: number } = {}): Promise<Finding[]> {
+  const found = await coll.find(opts.all ? { app } : { app, status: 'open' }).toArray();
+  const rows = opts.severity ? found.filter((f) => opts.severity!.includes(f.severity)) : found;
   rows.sort((a, b) =>
     (SEVERITY_RANK[b.severity] ?? 0) - (SEVERITY_RANK[a.severity] ?? 0)
     || (b.occurrences ?? 0) - (a.occurrences ?? 0)

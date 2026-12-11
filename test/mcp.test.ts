@@ -495,27 +495,40 @@ test('a new flow\'s {{variable}} default is said with vars, and a missing one is
   assert.deepEqual(ok.body.vars, { thing: 'cart' });
 });
 
-test('a finding somebody triaged stays out of every later report, and is counted instead', { timeout: 180_000 }, async () => {
+test('a run lists new and high findings in full, and only counts what was seen before or triaged', { timeout: 180_000 }, async () => {
+  type F = { fingerprint: string; severity: string };
   const call = async (name: string, args: Record<string, unknown>) => JSON.parse(text(await client.callTool({ name, arguments: args })));
   shop.set({ broken: true });
   try {
     const first = await call('understudy_run', { app: 'shop', goal: 'see the cart', flow: 'see-the-cart' });
     assert.equal(first.status, 'passed', JSON.stringify(first));
     assert.ok(first.findings.length >= 2, 'the console error and the 500 are findings');
-    assert.equal(first.knownFindings, undefined, 'nothing was triaged yet');
+    const n = first.findings.length;
+    const highs = first.findings.filter((f: F) => f.severity === 'high');
+    assert.ok(highs.length >= 1 && highs.length < n, 'the 500 is high, the console error is not');
+    assert.equal(first.findingsSummary, `${n} new, ${highs.length} high`, 'all new: nothing left out');
 
+    // Seen before and still open: counted by kind, except a high one.
     const second = await call('understudy_run', { app: 'shop', goal: 'see the cart', flow: 'see-the-cart' });
-    assert.equal(second.findings.length, first.findings.length, 'still open: shown again');
+    assert.deepEqual(second.findings.map((f: F) => f.fingerprint), highs.map((f: F) => f.fingerprint));
+    assert.match(second.findingsSummary, new RegExp(`^0 new, ${highs.length} high, ${n - highs.length} seen before and still open \\(\\w+ \\d`));
+    assert.match(second.findingsSummary, /understudy_findings has the rest$/);
 
-    await call('understudy_findings', { app: 'shop', triage: first.findings.map((f: { fingerprint: string }) => ({ fingerprint: f.fingerprint, verdict: 'noise' })) });
+    // The findings tool still has every one, and filters by severity.
+    const all = await call('understudy_findings', { app: 'shop' });
+    assert.ok(first.findings.every((f: F) => all.findings.some((g: F) => g.fingerprint === f.fingerprint)));
+    const onlyHigh = await call('understudy_findings', { app: 'shop', severity: ['high'] });
+    assert.ok(onlyHigh.findings.length >= 1 && onlyHigh.findings.every((f: F) => f.severity === 'high'), JSON.stringify(onlyHigh));
+
+    await call('understudy_findings', { app: 'shop', triage: first.findings.map((f: F) => ({ fingerprint: f.fingerprint, verdict: 'noise' })) });
     const third = await call('understudy_run', { app: 'shop', goal: 'see the cart', flow: 'see-the-cart' });
-    assert.deepEqual(third.findings, [], JSON.stringify(third.findings));
-    assert.match(third.knownFindings, new RegExp(`^${first.findings.length} already triaged`));
+    assert.deepEqual(third.findings, [], 'triaged: not even a high one is listed');
+    assert.match(third.findingsSummary, new RegExp(`^0 new, 0 high, ${n} triaged\\.`));
 
     // Proving a saved flow reports the same way.
     const proved = await call('understudy_save', { app: 'shop', flow: 'see-the-cart' });
     assert.deepEqual(proved.findings, []);
-    assert.match(proved.knownFindings, /already triaged/);
+    assert.match(proved.findingsSummary, /triaged/);
   } finally {
     shop.set({ broken: false });
   }

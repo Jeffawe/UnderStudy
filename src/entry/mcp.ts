@@ -184,13 +184,29 @@ const failedSteps = (r: Pick<ReplayResult, 'steps'>) =>
   r.steps.filter((s) => !s.ok).map((s) => ({ seq: s.seq, action: s.action, error: s.error, ...(s.saw ? { saw: s.saw } : {}) }));
 
 /**
- * What a run found, minus what somebody already triaged: those are known, so
- * only counted. Without this the same dozen findings came back on every run.
+ * What a run found, at a glance: a summary line, then in full only the new
+ * findings and any high one. Seen before (by fingerprint) or triaged: only
+ * counted. Without this some twenty findings, mostly the same, came back on
+ * every run; understudy_findings has the full list.
  */
-function foundBy<T>(run: { findings: FindingDraft[]; triaged: string[] }, show: (f: FindingDraft) => T) {
+function foundBy<T>(run: { findings: FindingDraft[]; triaged: string[]; seenBefore: string[] }, show: (f: FindingDraft) => T) {
+  if (!run.findings.length) return { findings: [] };
   const open = run.findings.filter((f) => !run.triaged.includes(f.fingerprint));
-  const known = run.findings.length - open.length;
-  return { findings: open.map(show), ...(known ? { knownFindings: `${known} already triaged, left out (understudy_findings all: true lists them)` } : {}) };
+  const isNew = (f: FindingDraft) => !run.seenBefore.includes(f.fingerprint);
+  const listed = open.filter((f) => isNew(f) || f.severity === 'high');
+  const counted = open.filter((f) => !listed.includes(f));
+  const byKind = new Map<string, number>();
+  for (const f of counted) byKind.set(f.kind, (byKind.get(f.kind) ?? 0) + 1);
+  const triaged = run.findings.length - open.length;
+  const high = open.filter((f) => f.severity === 'high').length;
+  const summary = [
+    `${open.filter(isNew).length} new`,
+    `${high} high`,
+    ...(counted.length ? [`${counted.length} seen before and still open (${[...byKind].map(([k, n]) => `${k} ${n}`).join(', ')})`] : []),
+    ...(triaged ? [`${triaged} triaged`] : []),
+  ].join(', ');
+  const leftOut = counted.length || triaged ? '. Listed: the new and high ones; understudy_findings has the rest' : '';
+  return { findingsSummary: summary + leftOut, findings: listed.map(show) };
 }
 
 /** What a finished run tells the agent. */
@@ -295,12 +311,13 @@ server.registerTool('understudy_findings', {
     app: z.string(),
     triage: z.array(z.object({ fingerprint: z.string(), verdict: z.enum(['issue', 'lesson', 'noise', 'expected']) })).optional(),
     all: z.boolean().optional().describe('Include already-triaged findings.'),
+    severity: z.array(z.enum(['high', 'medium', 'low'])).optional().describe('Only these severities, e.g. ["high"].'),
   },
-}, ({ app, triage: items, all }) => wrap(async () => {
+}, ({ app, triage: items, all, severity }) => wrap(async () => {
   const { findings } = await collections();
   const routed = items?.length ? await triage(findings, app, items) : undefined;
   const accepted = routed?.expected.length ? await acceptPaths(app, routed.expected) : undefined;
-  const rows = await listFindings(findings, app, { ...(all ? { all } : {}), limit: 40 });
+  const rows = await listFindings(findings, app, defined({ all, severity: severity?.length ? severity : undefined, limit: 40 }));
   return {
     ...(routed ? { triaged: { routed: routed.routed, problems: routed.problems } } : {}),
     ...(accepted ? { acceptedPath: accepted } : {}),
