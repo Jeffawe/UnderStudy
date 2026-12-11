@@ -2,7 +2,7 @@
 
 What changed in each release of `@jeffawe/understudy`. Newest first.
 
-## Unreleased
+## 0.9.4 — 2026-12-11
 
 ### Changed
 - **A run's findings at a glance.** A run, a save and a session's save open
