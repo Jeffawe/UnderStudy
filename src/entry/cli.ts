@@ -829,7 +829,8 @@ function printRunReport(run: RecordedRun) {
     for (const s of drift.removed) console.log(`  gone     ${s}`);
     for (const s of drift.stateChanged) console.log(`  state    ${s}`);
   }
-  console.log(`findings ${run.findings.length ? `${run.findings.length} raised or seen again (understudy findings <app>)` : 'none'}`);
+  const open = run.findings.filter((f) => !run.triaged.includes(f.fingerprint)).length;
+  console.log(`findings ${open ? `${open} raised or seen again (understudy findings <app>)` : 'none'}${run.findings.length > open ? ` (${run.findings.length - open} already triaged)` : ''}`);
   console.log(`run      ${run.runId.toHexString()}`);
 }
 
